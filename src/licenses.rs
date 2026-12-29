@@ -1,0 +1,322 @@
+//! Explicit import from the *running* Steam client. Never read old console
+//! sessions or keep the raw response, package data, owners or purchase details.
+use crate::{catalog, steam};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    pub own: bool,
+    pub family: u32,
+    // Visibility comes from Steam collections on every scan, independently of licenses.
+    #[serde(skip)]
+    pub hidden: bool,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    pub games: BTreeMap<u32, Access>,
+    pub unresolved: usize,
+    #[serde(skip)]
+    pub age_seconds: u64,
+    #[serde(skip)]
+    pub local_only: BTreeSet<u32>,
+    #[serde(skip)]
+    pub waiting: usize,
+}
+pub fn limited(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    (buf.len() as u64 <= max).then_some(buf)
+}
+fn path(id: u64) -> Option<PathBuf> {
+    Some(crate::settings::location()?.with_file_name(crate::storage::report_name(id)))
+}
+pub fn load(id: u64) -> Option<Report> {
+    load_file(&path(id)?)
+}
+pub(crate) fn load_file(file: &Path) -> Option<Report> {
+    let mut report: Report = serde_json::from_slice(&crate::storage::read(file).ok()?).ok()?;
+    report
+        .games
+        .retain(|id, v| !matches!(*id, 0 | 480 | 228980) && (v.own || v.family > 0));
+    report.age_seconds = file
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs();
+    Some(report)
+}
+fn save(id: u64, data: &Report) -> Option<()> {
+    let path = path(id)?;
+    crate::storage::save(&path, data).ok()
+}
+fn lines(log: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut started = false;
+    for line in log.lines() {
+        let line = line.split_once("] ").map_or(line, |v| v.1).trim();
+        if line.starts_with("ExecCommandLine:") {
+            if started {
+                return None;
+            }
+            started = line.ends_with("+licenses_print\"");
+            continue;
+        }
+        if started && !line.is_empty() {
+            out.push_str(line);
+            out.push(' ')
+        }
+    }
+    started.then(|| out.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+fn section<'a>(s: &'a str, label: &str) -> Option<(&'a str, usize)> {
+    let part = s.split_once(label)?.1;
+    let (items, total) = part.split_once('(')?;
+    Some((items, total.split_once(" in total)")?.0.parse().ok()?))
+}
+fn parse(
+    log: &str,
+    packages: &[u8],
+    catalog: &BTreeMap<u32, catalog::Entry>,
+    played: &BTreeSet<u32>,
+) -> Option<Report> {
+    let text = lines(log)?;
+    let mut result = Report::default();
+    let mut common = false;
+    let mut seen = BTreeSet::new();
+    for block in text.split("License packageID ").skip(1) {
+        let package = block.split_once(':')?.0.parse::<u32>().ok()?;
+        let state = block.split_once("- State : ")?.1.split_once(" (flags")?.0;
+        let (items, total) = section(block, "- Apps : ")?;
+        section(block, "- Depots : ")?;
+        if state.starts_with("Inactive") {
+            continue;
+        }
+        let family = match state {
+            "Active" => false,
+            "Active , Borrowed" | "Active, Borrowed" if block.contains("Family Group") => true,
+            _ => {
+                result.unresolved += 1;
+                continue;
+            }
+        };
+        let owner = if family {
+            block
+                .split_once("- Original Owner : ")?
+                .1
+                .split_whitespace()
+                .next()?
+        } else {
+            ""
+        };
+        if !seen.insert((package, owner)) {
+            continue;
+        }
+        let mut ids = items
+            .split([',', ' '])
+            .filter(|s| !s.is_empty() && *s != "...")
+            .map(str::parse::<u32>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        if ids.len() != total {
+            ids = catalog::expand(packages, package, &ids, total)?
+        }
+        if package == 0 {
+            common = true
+        }
+        for id in ids {
+            // The common subscription includes free games never added to
+            // this profile. Use play history only to limit that subscription.
+            if (package == 0 && !played.contains(&id)) || matches!(id, 480 | 228980) {
+                continue;
+            }
+            let Some(entry) = catalog.get(&id) else {
+                result.unresolved += 1;
+                continue;
+            };
+            if !matches!(entry.kind, 1 | 2 | 8) || (family && entry.excluded) {
+                continue;
+            }
+            if entry.name.is_empty() {
+                result.unresolved += 1
+            }
+            let access = result.games.entry(id).or_default();
+            if family {
+                access.family += 1
+            } else {
+                access.own = true
+            }
+        }
+    }
+    common.then_some(result)
+}
+fn build(log: &str, root: &Path, id: u64) -> Option<Report> {
+    let catalog = catalog::load(root);
+    if catalog.is_empty() {
+        return None;
+    }
+    let packages = limited(&root.join("appcache/packageinfo.vdf"), 64 << 20)?;
+    parse(log, &packages, &catalog, &steam::played(root, id))
+}
+pub fn sync(id: u64) -> Result<usize, &'static str> {
+    const FAILED: &str = "Steam не вернул полный ответ. Прошлый список сохранён.";
+    const CHANGED: &str = "Аккаунт Steam изменился. Откройте нужный профиль и повторите.";
+    let (active, exe) = steam::running().ok_or(CHANGED)?;
+    let root = exe.parent().ok_or(CHANGED)?;
+    if active != id
+        || !steam::root().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
+    {
+        return Err(CHANGED);
+    }
+    let mut log = fs::File::open(root.join("logs/console_log.txt")).map_err(|_| FAILED)?;
+    let start = log.seek(SeekFrom::End(0)).map_err(|_| FAILED)?;
+    let mut child = crate::client_process(&exe)
+        .arg("+licenses_print")
+        .spawn()
+        .map_err(|_| FAILED)?;
+    let mut last = start;
+    let mut stable = 0;
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(180));
+        if steam::active_user() != Some(id) {
+            return Err(CHANGED);
+        }
+        let end = log.metadata().map_err(|_| FAILED)?.len();
+        if end < start || end - start > 32 << 20 {
+            return Err(FAILED);
+        }
+        if end == last && end > start {
+            stable += 1
+        } else {
+            stable = 0
+        }
+        last = end;
+        if stable < 4 || !matches!(child.try_wait(), Ok(Some(_))) {
+            continue;
+        }
+        let mut data = vec![0; (end - start) as usize];
+        log.read_exact(&mut data).map_err(|_| FAILED)?;
+        let result = build(&String::from_utf8_lossy(&data), root, id).ok_or(FAILED)?;
+        if steam::active_user() != Some(id) {
+            return Err(CHANGED);
+        }
+        if result.unresolved > 0
+            && load(id).is_some_and(|old| old.games.keys().any(|a| !result.games.contains_key(a)))
+        {
+            return Err(FAILED);
+        }
+        save(id, &result).ok_or("Не удалось сохранить список на этом ПК.")?;
+        return Ok(result.games.len());
+    }
+    Err(FAILED)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HEADER: &str = "[t] ExecCommandLine: \"steam +licenses_print\"\n";
+    fn block(package: u32, state: &str, ids: &[u32]) -> String {
+        let items = ids.iter().map(|id| format!("{id}, ")).collect::<String>();
+        format!(
+            "[t] License packageID {package}:\n[t] - State : {state} (flags 0x200) - Apps : {items}({} in total) - Depots : 911, (1 in total)\n",
+            ids.len()
+        )
+    }
+    fn borrowed(package: u32, owner: u32, ids: &[u32]) -> String {
+        block(package, "Active , Borrowed", ids).replace(
+            "- Apps",
+            &format!("- Purchased : Family Group - Original Owner : {owner} - Apps"),
+        )
+    }
+    #[test]
+    fn separate_own_family_and_exclusions() {
+        let catalog = (1..=8)
+            .map(|id| {
+                (
+                    id,
+                    catalog::Entry {
+                        name: "Title".into(),
+                        kind: if id == 6 { 32 } else { 1 },
+                        excluded: id == 4,
+                        installed_only: false,
+                    },
+                )
+            })
+            .collect();
+        let base = HEADER.to_owned()
+            + &block(0, "Active", &[1, 2])
+            + &block(1, "Active", &[3, 4])
+            + &block(2, "Inactive", &[7]);
+        let text = base.clone()
+            + &borrowed(4, 120, &[3, 4, 5, 6])
+            + &borrowed(4, 120, &[3])
+            + &borrowed(4, 121, &[3]);
+        let report = parse(&text, &[], &catalog, &BTreeSet::from([1])).unwrap();
+        assert_eq!(
+            report.games.keys().copied().collect::<Vec<_>>(),
+            [1, 3, 4, 5]
+        );
+        assert_eq!(
+            report.games[&3],
+            Access {
+                own: true,
+                family: 2,
+                hidden: false
+            }
+        );
+        assert_eq!(
+            report.games[&4],
+            Access {
+                own: true,
+                family: 0,
+                hidden: false
+            }
+        );
+        assert_eq!(
+            report.games[&5],
+            Access {
+                own: false,
+                family: 1,
+                hidden: false
+            }
+        );
+        let next = parse(&base, &[], &catalog, &Default::default()).unwrap();
+        assert_eq!(next.games[&3].family, 0);
+        assert!(next.games[&3].own);
+        assert!(!next.games.contains_key(&5));
+        assert!(!serde_json::to_string(&report).unwrap().contains("120"));
+    }
+    #[test]
+    fn reject_old_mixed_truncated_or_incomplete_responses() {
+        let base = HEADER.to_owned() + &block(0, "Active", &[1]);
+        for invalid in [
+            base.replace(HEADER, ""),
+            base.clone() + &base,
+            base.clone() + "License packageID 5:",
+            base.replace("1 in total", "44 in total"),
+            HEADER.into(),
+        ] {
+            assert!(parse(&invalid, &[], &Default::default(), &Default::default()).is_none());
+        }
+        assert!(
+            parse(&base, &[], &Default::default(), &Default::default())
+                .unwrap()
+                .games
+                .is_empty()
+        );
+    }
+}

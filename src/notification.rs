@@ -1,0 +1,391 @@
+//! Windows notification area for GameJetty. It has a separate message pump so the
+//! graphics window and its swap chain can be destroyed while the app is parked.
+use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use std::{
+    cell::{Cell, OnceCell},
+    hash::{DefaultHasher, Hash, Hasher},
+    mem::{size_of, zeroed},
+    ptr::{null, null_mut},
+    sync::mpsc::sync_channel,
+    thread,
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    },
+    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+
+const EVENT: u32 = WM_APP + 10;
+const PLACE: u32 = WM_APP + 11;
+const REMOVE: u32 = WM_APP + 12;
+const WAKE: u32 = WM_APP + 13;
+const END: u32 = WM_APP + 14;
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Restore,
+    Exit,
+}
+pub enum Instance {
+    Primary(Bridge, UnboundedReceiver<Event>),
+    Activated,
+    Unavailable,
+}
+pub struct Bridge {
+    hwnd: usize,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Bridge {
+    pub fn place(&self) -> bool {
+        let mut result = 0;
+        // SAFETY: the receiver is our own window. No pointers cross the message boundary.
+        unsafe {
+            SendMessageTimeoutW(
+                self.hwnd as HWND,
+                PLACE,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                1800,
+                &mut result,
+            ) != 0
+                && result == 1
+        }
+    }
+    pub fn remove(&self) {
+        // SAFETY: only the pump owns the icon.
+        unsafe {
+            PostMessageW(self.hwnd as HWND, REMOVE, 0, 0);
+        }
+    }
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        // SAFETY: the window is destroyed on its owner thread.
+        unsafe {
+            PostMessageW(self.hwnd as HWND, END, 0, 0);
+        }
+        if let Some(worker) = self.thread.take() {
+            let _ = worker.join();
+            // The final iced action can run in winit's AboutToWait handler.
+            // With no visible HWND left, the following wait might otherwise
+            // block until unrelated input even though exit was requested.
+            // SAFETY: queue a harmless wake-up on this very thread only.
+            unsafe {
+                PostThreadMessageW(
+                    windows_sys::Win32::System::Threading::GetCurrentThreadId(),
+                    WM_NULL,
+                    0,
+                    0,
+                );
+            }
+        }
+    }
+}
+
+thread_local! {
+    static OUTPUT:OnceCell<UnboundedSender<Event>>=const{OnceCell::new()};
+    static VISIBLE:Cell<bool>=const{Cell::new(false)};
+    static TASKBAR:Cell<u32>=const{Cell::new(0)};
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn key() -> String {
+    let mut h = DefaultHasher::new();
+    std::env::current_exe().ok().hash(&mut h);
+    std::env::var_os("LOCALAPPDATA").hash(&mut h);
+    // Test copies and the offline demo must never control the real window.
+    for a in std::env::args_os().skip(1).filter(|a| {
+        matches!(
+            a.to_str(),
+            Some("--inspect-library" | "--demo" | "--games=300" | "--games=1000" | "--measure")
+        )
+    }) {
+        a.hash(&mut h);
+    }
+    format!("GameJetty.Tray.{:016x}", h.finish())
+}
+
+pub fn connect() -> Instance {
+    let (events, input) = mpsc::unbounded();
+    let (ready, result) = sync_channel(1);
+    let name = key();
+    let worker = thread::Builder::new()
+        .name("gj-notification".into())
+        .spawn(move || {
+            let class = wide(&name);
+            let lock = wide(&format!("Local\\{name}"));
+            // SAFETY: UTF-16 buffers and the process instance remain alive for the
+            // entire message loop. Only this thread creates or destroys its window.
+            unsafe {
+                let mutex = CreateMutexW(null(), 0, lock.as_ptr());
+                if mutex.is_null() {
+                    return;
+                }
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    for _ in 0..40 {
+                        let old = FindWindowW(class.as_ptr(), null());
+                        if !old.is_null() && PostMessageW(old, WAKE, 0, 0) != 0 {
+                            let _ = ready.send(0usize);
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    CloseHandle(mutex);
+                    return;
+                }
+                let module = GetModuleHandleW(null());
+                let definition = WNDCLASSW {
+                    lpfnWndProc: Some(callback),
+                    hInstance: module,
+                    lpszClassName: class.as_ptr(),
+                    ..zeroed()
+                };
+                if RegisterClassW(&definition) == 0 {
+                    CloseHandle(mutex);
+                    return;
+                }
+                OUTPUT.with(|o| {
+                    let _ = o.set(events);
+                });
+                TASKBAR.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+                // Top-level and hidden, so Explorer's TaskbarCreated broadcast reaches us.
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    module,
+                    null(),
+                );
+                if !hwnd.is_null() {
+                    if ready.send(hwnd as usize).is_ok() {
+                        let mut msg: MSG = zeroed();
+                        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    remove(hwnd);
+                    DestroyWindow(hwnd);
+                }
+                UnregisterClassW(class.as_ptr(), module);
+                CloseHandle(mutex);
+            }
+        });
+    let Ok(worker) = worker else {
+        return Instance::Unavailable;
+    };
+    match result.recv() {
+        Ok(0) => Instance::Activated,
+        Ok(hwnd) => Instance::Primary(
+            Bridge {
+                hwnd,
+                thread: Some(worker),
+            },
+            input,
+        ),
+        Err(_) => Instance::Unavailable,
+    }
+}
+
+fn send(action: Event) {
+    OUTPUT.with(|out| {
+        if let Some(tx) = out.get() {
+            let _ = tx.unbounded_send(action);
+        }
+    });
+}
+
+fn data(hwnd: HWND) -> NOTIFYICONDATAW {
+    // SAFETY: zero is a valid initial value for unused NOTIFYICONDATA fields.
+    unsafe {
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            ..zeroed()
+        }
+    }
+}
+fn place(hwnd: HWND) -> bool {
+    if VISIBLE.get() {
+        return true;
+    }
+    let mut info = data(hwnd);
+    info.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
+    info.uCallbackMessage = EVENT;
+    let tip = wide("GameJetty");
+    info.szTip[..tip.len()].copy_from_slice(&tip);
+    // SAFETY: resource 1 is the shared application icon in app.rc. The shell
+    // copies the data synchronously. A failed add must never hide the window.
+    unsafe {
+        info.hIcon = LoadImageW(
+            GetModuleHandleW(null()),
+            std::ptr::without_provenance::<u16>(1), // MAKEINTRESOURCEW(1)
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        );
+        if info.hIcon.is_null() || Shell_NotifyIconW(NIM_ADD, &info) == 0 {
+            return false;
+        }
+        info.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        if Shell_NotifyIconW(NIM_SETVERSION, &info) == 0 {
+            Shell_NotifyIconW(NIM_DELETE, &info);
+            return false;
+        }
+    }
+    VISIBLE.set(true);
+    true
+}
+fn remove(hwnd: HWND) {
+    if VISIBLE.replace(false) {
+        // SAFETY: remove only the icon owned by this hidden window.
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &data(hwnd));
+        }
+    }
+}
+fn menu(hwnd: HWND, wp: WPARAM) {
+    let mut point = POINT {
+        x: wp as i16 as i32,
+        y: (wp >> 16) as i16 as i32,
+    };
+    // SAFETY: no menu handles escape this call. TPM_RETURNCMD delivers the
+    // selection locally, not through an externally supplied WM_COMMAND.
+    unsafe {
+        if point.x == -1 && point.y == -1 {
+            GetCursorPos(&mut point);
+        }
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        AppendMenuW(menu, MF_STRING, 1, wide("Открыть GameJetty").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, 2, wide("Выйти").as_ptr());
+        SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        );
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        match command {
+            1 => send(Event::Restore),
+            2 => send(Event::Exit),
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        PLACE => return isize::from(place(hwnd)),
+        REMOVE => remove(hwnd),
+        WAKE => send(Event::Restore),
+        EVENT if VISIBLE.get() && (lp as u32 >> 16) == 1 => match lp as u32 & 0xffff {
+            NIN_SELECT | NIN_KEYSELECT => send(Event::Restore),
+            WM_CONTEXTMENU => menu(hwnd, wp),
+            _ => {}
+        },
+        m if m != 0 && m == TASKBAR.get() => {
+            if VISIBLE.replace(false) && !place(hwnd) {
+                send(Event::Restore);
+            }
+        }
+        // SAFETY: terminates this private pump only. The owner joins the thread.
+        END => unsafe {
+            PostQuitMessage(0);
+        },
+        WM_CLOSE => send(Event::Restore),
+        // SAFETY: all original arguments are provided by the system.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::RECT;
+
+    fn registered(bridge: &Bridge) -> bool {
+        // SAFETY: this test queries only our own hidden window and icon.
+        unsafe {
+            let item = NOTIFYICONIDENTIFIER {
+                cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: bridge.hwnd as HWND,
+                uID: 1,
+                ..zeroed()
+            };
+            let mut rect: RECT = zeroed();
+            Shell_NotifyIconGetRect(&item, &mut rect) >= 0
+        }
+    }
+
+    fn expect_icon(bridge: &Bridge, expected: bool) {
+        for _ in 0..50 {
+            if registered(bridge) == expected {
+                return;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(registered(bridge), expected);
+    }
+
+    #[test]
+    #[ignore = "requires the Windows desktop and notification area"]
+    fn native_tray_roundtrip() {
+        let Instance::Primary(bridge, mut events) = connect() else {
+            panic!("test notification window not created");
+        };
+        expect_icon(&bridge, false);
+        assert!(bridge.place());
+        expect_icon(&bridge, true);
+        assert!(bridge.place());
+        let notify = |id: u32, kind: u32| {
+            // SAFETY: synchronous test notification for the Rust test's own HWND.
+            unsafe { SendMessageW(bridge.hwnd as HWND, EVENT, 0, (id << 16 | kind) as LPARAM) };
+        };
+        notify(2, NIN_SELECT);
+        assert!(events.try_recv().is_err());
+        for selection in [NIN_SELECT, NIN_KEYSELECT] {
+            notify(1, selection);
+            assert_eq!(events.try_recv().ok(), Some(Event::Restore));
+        }
+        assert!(matches!(connect(), Instance::Activated));
+        for _ in 0..50 {
+            if events.try_recv().ok() == Some(Event::Restore) {
+                bridge.remove();
+                expect_icon(&bridge, false);
+                notify(1, NIN_SELECT);
+                assert!(events.try_recv().is_err());
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("missing restore action from duplicate launch");
+    }
+}

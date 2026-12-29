@@ -1,0 +1,2715 @@
+use super::{App, Msg, Panel};
+use crate::motion::smooth;
+use crate::{
+    icons,
+    library::{ACCOUNTS, Filter, Sort},
+};
+use iced::{
+    Alignment::Center,
+    Border, Color, ContentFit, Element, Font,
+    Length::Fill,
+    Theme,
+    font::Weight,
+    widget::{
+        self, button, column, container, hover, image, mouse_area, opaque, row, scrollable, space,
+        stack, svg, text, text_input,
+    },
+};
+#[path = "download_ui.rs"]
+mod download_ui;
+#[path = "menubar.rs"]
+mod menubar;
+#[path = "options.rs"]
+mod options;
+#[path = "play_ui.rs"]
+mod play_ui;
+use crate::{
+    CoverSize,
+    settings::{Appearance, Density, Typeface},
+};
+fn age(seconds: u64) -> String {
+    match seconds {
+        0..60 => "только что".into(),
+        n @ 60..3600 => format!("{} мин назад", n / 60),
+        n @ 3600..86400 => format!("{} ч назад", n / 3600),
+        n => format!("{} дн. назад", n / 86400),
+    }
+}
+type El = Element<'static, Msg>;
+const GROUPS: [&str; 3] = ["Библиотека", "Коллекции", "Аккаунты"];
+
+const GUTTER: f32 = 14.;
+const INSET: f32 = 8.;
+const PANEL_PAD: f32 = 1.;
+const FOOTER_HEIGHT: f32 = 34.;
+const CONTROL_RADIUS: f32 = 9.;
+const COVER_RADIUS: f32 = 12.;
+const PANEL_RADIUS: f32 = 16.;
+const HERO_RADIUS: f32 = 18.;
+
+#[derive(Clone, Copy)]
+struct Palette {
+    shell: u8,
+    library: u8,
+    edge: u8,
+    raised: u8,
+    selected: u8,
+    hover: u8,
+    divider: u8,
+    dialog: u8,
+}
+
+impl Appearance {
+    fn colors(self) -> Palette {
+        match self {
+            Self::Dark => Palette {
+                shell: 25,
+                library: 16,
+                edge: 46,
+                raised: 29,
+                selected: 52,
+                hover: 39,
+                divider: 52,
+                dialog: 22,
+            },
+            Self::Oled => Palette {
+                shell: 7,
+                library: 0,
+                edge: 35,
+                raised: 17,
+                selected: 35,
+                hover: 21,
+                divider: 42,
+                dialog: 0,
+            },
+        }
+    }
+}
+
+impl App {
+    fn colors(&self) -> Palette {
+        self.prefs.appearance.colors()
+    }
+    fn compact(&self) -> bool {
+        self.prefs.density == Density::Compact
+    }
+    fn nav_height(&self) -> f32 {
+        if self.compact() { 30. } else { 36. }
+    }
+    fn header_height(&self) -> f32 {
+        if self.compact() { 50. } else { 62. }
+    }
+    fn panel_left(&self) -> f32 {
+        self.side().max(INSET)
+    }
+    fn content_width(&self) -> f32 {
+        (self.size.width - self.panel_left() - INSET - 2. * (PANEL_PAD + self.margin())).floor()
+    }
+    fn grid_spacing(&self) -> (f32, f32) {
+        let gap = if self.compact() { GUTTER } else { GUTTER + 4. };
+        // Spread the extra horizontal space across the columns when the sidebar is hidden.
+        let extra = if self.can_pin() && !self.prefs.sidebar {
+            4.
+        } else {
+            0.
+        };
+        (gap + extra, gap)
+    }
+    fn can_pin(&self) -> bool {
+        self.size.width >= if self.prefs.list { 1160. } else { 980. }
+            && self.prefs.enabled.contains(&true)
+    }
+    fn sidebar_control(&self) -> El {
+        let (symbol, action, hint) = if !self.can_pin() {
+            ("menu", Msg::Show(Panel::Navigation), "Открыть разделы")
+        } else if self.prefs.sidebar {
+            ("sidebar", Msg::Sidebar(false), "Скрыть боковую панель")
+        } else {
+            ("sidebar", Msg::Sidebar(true), "Показать боковую панель")
+        };
+        widget::tooltip(
+            self.square(symbol, action, false, 30.),
+            container(self.label(hint, 12., WHITE))
+                .padding(7)
+                .style(|_| surface(34, 54, CONTROL_RADIUS)),
+            widget::tooltip::Position::Bottom,
+        )
+        .gap(5)
+        .delay(iced::time::Duration::from_millis(450))
+        .into()
+    }
+}
+
+// Use the actual space left after the sidebar and margins.
+fn columns(width: f32, size: CoverSize) -> usize {
+    let target = match size {
+        CoverSize::Small => 130.,
+        CoverSize::Normal => 160.,
+        CoverSize::Large => 200.,
+    };
+    ((width + GUTTER) / (target + GUTTER)).round().max(1.) as usize
+}
+// Use the bundled semibold face so narrow and wide letters get their actual space.
+impl App {
+    fn caption(&self, name: &str, width: f32, size: f32) -> String {
+        static INTER: std::sync::LazyLock<ttf_parser::Face<'static>> =
+            std::sync::LazyLock::new(|| {
+                ttf_parser::Face::parse(include_bytes!("../assets/inter-600.ttf"), 0)
+                    .expect("bundled Inter")
+            });
+        static GEIST: std::sync::LazyLock<ttf_parser::Face<'static>> =
+            std::sync::LazyLock::new(|| {
+                ttf_parser::Face::parse(include_bytes!("../assets/geist-600.ttf"), 0)
+                    .expect("bundled Geist")
+            });
+        let font = match self.prefs.typeface {
+            Typeface::Geist => &GEIST,
+            Typeface::Inter => &INTER,
+        };
+        let unit = size / f32::from(font.units_per_em());
+        let advance = |c| {
+            font.glyph_index(c)
+                .and_then(|id| font.glyph_hor_advance(id))
+                .map_or(size, |n| f32::from(n) * unit)
+        };
+        let limit = width - 2.;
+        let shortened = limit - advance('…');
+        let mut used = 0.;
+        let mut last = 0;
+        for (pos, c) in name.char_indices() {
+            used += advance(c);
+            if used > limit {
+                return format!("{}…", name[..last].trim_end());
+            }
+            if used <= shortened {
+                last = pos + c.len_utf8();
+            }
+        }
+        name.to_owned()
+    }
+}
+const WHITE: u8 = 237;
+const GRAY: u8 = 178;
+fn c(n: u8) -> Color {
+    Color::from_rgb8(n, n, n)
+}
+impl App {
+    fn face(&self, weight: Weight) -> Font {
+        Font {
+            weight,
+            ..Font::with_name(match self.prefs.typeface {
+                Typeface::Geist => "Geist",
+                Typeface::Inter => "Inter",
+            })
+        }
+    }
+    fn label(&self, s: impl Into<String>, size: f32, tint: u8) -> widget::Text<'static> {
+        text(s.into())
+            .font(self.face(Weight::Normal))
+            .size(size)
+            .color(c(tint))
+            .wrapping(text::Wrapping::None)
+    }
+    fn hint(&self, target: impl Into<El>, label: &str, position: widget::tooltip::Position) -> El {
+        widget::tooltip(
+            target,
+            container(
+                self.label(label, 13., WHITE)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .max_width(360)
+            .padding([7, 10])
+            .style(|_| surface(36, 59, CONTROL_RADIUS)),
+            position,
+        )
+        .gap(5)
+        .delay(iced::time::Duration::from_millis(380))
+        .into()
+    }
+    fn fitted_title(&self, name: &str, width: f32, size: f32) -> El {
+        let short = self.caption(name, width * 0.97, size);
+        let clipped = short != name;
+        let label = self.bold(short, size);
+        if clipped {
+            self.hint(label, name, widget::tooltip::Position::Bottom)
+        } else {
+            label.into()
+        }
+    }
+    fn bold(&self, s: impl Into<String>, size: f32) -> widget::Text<'static> {
+        self.label(s, size, WHITE).font(self.face(Weight::Bold))
+    }
+}
+fn stroke(n: u8, r: f32) -> Border {
+    Border {
+        color: c(n),
+        width: if n == 0 { 0. } else { 1. },
+        radius: r.into(),
+    }
+}
+fn surface(bg: u8, line: u8, r: f32) -> container::Style {
+    container::Style {
+        background: Some(c(bg).into()),
+        border: stroke(line, r),
+        ..Default::default()
+    }
+}
+fn icon(name: &str, size: f32, tint: u8) -> El {
+    thread_local! {
+        static ICONS: std::cell::RefCell<std::collections::HashMap<String, svg::Handle>> = Default::default();
+    }
+    let handle=ICONS.with_borrow_mut(|icons|{
+        if let Some(h)=icons.get(name){return h.clone()}
+        let fill = matches!(name, "play" | "filled");
+    let path = icons::path(if name == "filled" { "star" } else { name });
+    let data = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{}" fill="{}" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+        path,
+        if fill { "white" } else { "none" }
+    );
+    let handle=svg::Handle::from_memory(data.into_bytes());
+        icons.insert(name.to_owned(),handle.clone());
+        handle
+    });
+    svg(handle)
+        .width(size)
+        .height(size)
+        .style(move |_, _| svg::Style {
+            color: Some(c(tint)),
+        })
+        .into()
+}
+impl App {
+    fn rounded_photo(
+        &self,
+        source: &Option<crate::art::Source>,
+        width: impl Into<iced::Length>,
+        h: f32,
+        radius: f32,
+        tint: u8,
+    ) -> El {
+        let w = width.into();
+        stack![
+            self.photo(source, w, h, radius),
+            corners(w, h, radius, tint)
+        ]
+        .into()
+    }
+    fn photo(
+        &self,
+        source: &Option<crate::art::Source>,
+        w: impl Into<iced::Length>,
+        h: f32,
+        r: f32,
+    ) -> El {
+        use crate::art::Source;
+        let w = w.into();
+        match source {
+            None => picture(None, w, h, r),
+            Some(Source::Ready(handle)) => picture(Some(handle), w, h, r),
+            Some(Source::Deferred(path)) => {
+                if let Some(handle) = self.art.get(path) {
+                    return picture(handle.as_ref(), w, h, r);
+                }
+                let path = path.clone();
+                widget::sensor(picture(None, w, h, r))
+                    .key(path.clone())
+                    .anticipate(380.)
+                    .on_show(move |_| Msg::RequestArt(path.clone()))
+                    .into()
+            }
+        }
+    }
+}
+
+fn picture(handle: Option<&image::Handle>, w: impl Into<iced::Length>, h: f32, r: f32) -> El {
+    let w = w.into();
+    let Some(handle) = handle else {
+        let sz = if h > 120. { 40. } else { 22. };
+        return container(icon("steam", sz, 115))
+            .center_x(w)
+            .center_y(h)
+            .style(move |_| surface(36, 49, r))
+            .into();
+    };
+    let picture = image(handle.clone())
+        .width(w)
+        .height(h)
+        .content_fit(ContentFit::Cover)
+        .border_radius(r);
+    stack![space().width(w).height(h), picture]
+        .clip(true)
+        .into()
+}
+
+fn gap() -> widget::Space {
+    space().width(Fill)
+}
+fn v(h: f32) -> widget::Space {
+    space().height(h)
+}
+
+fn corner_svg(degrees: u16) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path transform="rotate({degrees} 12 12)" fill="white" d="M0 0H24A24 24 0 0 0 0 24Z"/></svg>"#
+    )
+}
+
+// ContentFit::Cover may crop the image's own rounded edges. Mask the final
+// composite (image, gradients and badges) at the visible bounds on both backends.
+fn corners(w: impl Into<iced::Length>, h: f32, radius: f32, tint: u8) -> El {
+    static MASKS: std::sync::LazyLock<[svg::Handle; 4]> = std::sync::LazyLock::new(|| {
+        [0, 90, 180, 270].map(|a| svg::Handle::from_memory(corner_svg(a).into_bytes()))
+    });
+    let corner = |idx: usize| {
+        svg(MASKS[idx].clone())
+            .width(radius)
+            .height(radius)
+            .style(move |_, _| svg::Style {
+                color: Some(c(tint)),
+            })
+    };
+    column![
+        row![corner(0), gap(), corner(1)],
+        space().height(Fill),
+        row![corner(3), gap(), corner(2)]
+    ]
+    .width(w)
+    .height(h)
+    .into()
+}
+
+impl App {
+    fn btn(&self, body: impl Into<El>, msg: Msg, bg: u8, line: u8) -> button::Button<'static, Msg> {
+        let colors = self.colors();
+        button(body)
+            .padding(0)
+            .on_press(msg)
+            .style(move |_, status| {
+                let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let shade = if hot {
+                    if bg > 200 {
+                        215
+                    } else {
+                        bg.saturating_add(12).max(colors.hover)
+                    }
+                } else {
+                    bg
+                };
+                button::Style {
+                    background: (shade > 0).then(|| c(shade).into()),
+                    border: stroke(line, CONTROL_RADIUS),
+                    text_color: c(WHITE),
+                    ..Default::default()
+                }
+            })
+    }
+}
+fn hit(body: impl Into<El>, msg: Msg) -> El {
+    button(body)
+        .padding(0)
+        .on_press(msg)
+        .style(|_, _| button::Style::default())
+        .into()
+}
+impl App {
+    fn square(&self, name: &str, msg: Msg, active: bool, sz: f32) -> El {
+        self.btn(
+            container(icon(name, 16., if active { WHITE } else { GRAY })).center(sz),
+            msg,
+            if active { 58 } else { 0 },
+            0,
+        )
+        .into()
+    }
+}
+fn rail(body: impl Into<El>) -> scrollable::Scrollable<'static, Msg> {
+    scrollable(body)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(5).scroller_width(5),
+        ))
+        .style(|theme, s| {
+            let mut a = scrollable::default(theme, s);
+            let tint = match s {
+                scrollable::Status::Dragged {
+                    is_vertical_scrollbar_dragged: true,
+                    ..
+                } => 155,
+                scrollable::Status::Hovered {
+                    is_vertical_scrollbar_hovered: true,
+                    ..
+                } => 111,
+                _ => 64,
+            };
+            a.vertical_rail.scroller.background = c(tint).into();
+            a.vertical_rail.background = None;
+            a.vertical_rail.scroller.border.radius = 2.5.into();
+            a
+        })
+}
+fn field(_: &Theme, _: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        icon: c(160),
+        placeholder: c(169),
+        value: c(248),
+        selection: c(87),
+    }
+}
+impl App {
+    fn brand(&self) -> El {
+        let mark = svg(svg::Handle::from_memory(
+            include_bytes!("../assets/brand.svg").as_slice(),
+        ))
+        .width(28)
+        .height(28);
+        row![mark, self.bold("GameJetty", 18.)]
+            .spacing(8)
+            .align_y(Center)
+            .into()
+    }
+    fn choice(&self, name: &str, title: &str, msg: Msg, active: bool) -> El {
+        let mut r = row![
+            icon(name, 16., GRAY),
+            self.label(title, 13., WHITE).width(Fill)
+        ]
+        .align_y(Center)
+        .spacing(9);
+        if active {
+            r = r.push(icon("check", 16., WHITE))
+        }
+        self.btn(r, msg, if active { self.colors().selected } else { 0 }, 0)
+            .padding([7, 9])
+            .width(Fill)
+            .into()
+    }
+    fn steam_button(&self) -> El {
+        let Some(local) = &self.local else {
+            return space().into();
+        };
+        let caption = if local.scanning {
+            "Поиск…"
+        } else if local.stale || local.info.problems > 0 {
+            "Проверить"
+        } else {
+            "Steam"
+        };
+        let row = row![
+            icon("steam", 18., WHITE),
+            self.bold(caption, 14.),
+            icon("down", 12., GRAY)
+        ]
+        .align_y(Center)
+        .spacing(8);
+        self.btn(row, Msg::Show(Panel::Steam), 0, 0)
+            .padding(6)
+            .into()
+    }
+    fn steam_profiles(&self, compact: bool) -> El {
+        let Some(local) = &self.local else {
+            return space().into();
+        };
+        let profiles = &local.info.profiles;
+        let colors = self.colors();
+        let mut col = column![].spacing(if compact { 2 } else { 5 });
+        let visible = self.prefs.visible(profiles).count();
+        let hidden = profiles.len() - visible;
+        let dot = || {
+            container(space())
+                .width(7)
+                .height(7)
+                .style(|_| surface(242, 0, 4.))
+        };
+        if compact {
+            for (i, p) in profiles
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !self.prefs.hidden.contains(&p.id))
+            {
+                let active = local.info.active == Some(p.id);
+                let name = self.prefs.name(p);
+                let available = if self.panel == Panel::Navigation {
+                    216.
+                } else {
+                    self.side() - if active { 119. } else { 104. }
+                };
+                let short = self.caption(name, available.max(76.), 14.);
+                let mut line = row![
+                    icon("steam", 15., GRAY),
+                    container(self.label(short, 14., if active { WHITE } else { 200 }))
+                        .width(Fill)
+                        .clip(true)
+                ]
+                .spacing(8)
+                .align_y(Center);
+                if active {
+                    line = line.push(dot())
+                }
+                let f = Filter::Account(i);
+                let count = if local.info.reports.contains_key(&p.id) {
+                    self.db.count(f).to_string()
+                } else {
+                    "—".into()
+                };
+                line = line.push(self.label(count, 12., GRAY));
+                let item = self
+                    .btn(
+                        container(line).center_y(self.nav_height()).padding([0, 9]),
+                        if local.info.reports.contains_key(&p.id) {
+                            Msg::Filter(f)
+                        } else {
+                            Msg::Show(Panel::Steam)
+                        },
+                        if self.db.filter == f {
+                            self.colors().selected
+                        } else {
+                            0
+                        },
+                        0,
+                    )
+                    .width(Fill);
+                let hint = if active {
+                    format!("{name} · Активен в Steam")
+                } else {
+                    format!("{name} · Библиотека Steam")
+                };
+                col = col.push(widget::tooltip(
+                    item,
+                    container(self.label(hint, 13., WHITE))
+                        .padding(8)
+                        .style(|_| surface(36, 59, CONTROL_RADIUS)),
+                    widget::tooltip::Position::Right,
+                ));
+            }
+            if visible == 0 {
+                let title = if hidden > 0 {
+                    "Управление аккаунтами"
+                } else if local.scanning {
+                    "Поиск профилей…"
+                } else {
+                    "Нет профилей"
+                };
+                col = col.push(
+                    self.btn(self.label(title, 13., GRAY), Msg::Show(Panel::Steam), 0, 0)
+                        .padding(10),
+                );
+            }
+            return col.into();
+        }
+        for is_hidden in [false, true] {
+            if is_hidden && hidden == 0 {
+                continue;
+            }
+            let count = if is_hidden { hidden } else { visible };
+            let group = if is_hidden {
+                "Скрытые"
+            } else {
+                "В библиотеке"
+            };
+            col = col
+                .push(v(5.))
+                .push(self.bold(format!("{group}   {count}"), 14.));
+            if count == 0 {
+                let title = if hidden > 0 {
+                    "Все аккаунты скрыты"
+                } else if local.scanning {
+                    "Идёт поиск…"
+                } else {
+                    "Профили Steam не найдены"
+                };
+                col = col.push(self.label(title, 13., GRAY));
+            }
+            for p in profiles
+                .iter()
+                .filter(|p| self.prefs.hidden.contains(&p.id) == is_hidden)
+            {
+                let active = local.info.active == Some(p.id);
+                let name = self
+                    .bold(self.prefs.name(p), 14.)
+                    .wrapping(text::Wrapping::WordOrGlyph);
+                let mut meta = row![self.label(format!("•••• {:04}", p.id % 10000), 12., GRAY)]
+                    .align_y(Center)
+                    .spacing(8);
+                if active {
+                    meta = meta.push(dot()).push(self.label("Активен", 12., 230))
+                }
+                if !is_hidden && let Some(r) = local.info.reports.get(&p.id) {
+                    let age = age(r.age_seconds);
+                    meta = meta.push(self.label(age, 11., GRAY));
+                }
+                let mut title = column![name, meta].spacing(2).width(Fill);
+                if !is_hidden {
+                    let detail = if let Some(r) = local.info.reports.get(&p.id) {
+                        let hidden = r.games.values().filter(|v| v.hidden).count();
+                        if hidden > 0 {
+                            title = title.push(self.label(
+                                format!(
+                                    "Видно {}  ·  Скрыто в Steam {hidden}",
+                                    r.games.len() - hidden
+                                ),
+                                12.,
+                                GRAY,
+                            ))
+                        }
+                        if r.unresolved > 0 {
+                            title = title.push(self.label(
+                                format!("Не распознано · {}", r.unresolved),
+                                12.,
+                                GRAY,
+                            ));
+                        }
+                        let mut text = format!(
+                            "Свои {} · Семья {}",
+                            r.games.values().filter(|v| !v.hidden && v.own).count(),
+                            r.games
+                                .values()
+                                .filter(|v| !v.hidden && v.family > 0)
+                                .count()
+                        );
+                        if !r.local_only.is_empty() {
+                            text.push_str(&format!(" · Ещё на ПК {}", r.local_only.len()));
+                        }
+                        text
+                    } else {
+                        if local.info.damaged.contains(&p.id) {
+                            "Файл списка не читается. Проверьте раздел «Данные».".into()
+                        } else {
+                            "Список ещё не загружен".into()
+                        }
+                    };
+                    title =
+                        title.push(self.label(detail, 12., GRAY).wrapping(text::Wrapping::Word));
+                    if let Some(check) = local.info.checks.get(&p.id) {
+                        let summary = if check.total == 0 {
+                            "GJCheck пуста".into()
+                        } else if check.extra == 0 && check.missing == 0 {
+                            format!("GJCheck · {} из {} совпали", check.total, check.total)
+                        } else {
+                            format!(
+                                "GJCheck · пропущено {} · лишних {}",
+                                check.missing, check.extra
+                            )
+                        };
+                        title = title
+                            .push(self.label(summary, 12., 210).wrapping(text::Wrapping::Word));
+                    }
+                }
+                let edit = self
+                    .btn(
+                        self.label("Переименовать", 13., 211),
+                        Msg::Show(Panel::Rename(p.id)),
+                        0,
+                        61,
+                    )
+                    .padding([6, 8]);
+                let visibility = if is_hidden {
+                    "Показать"
+                } else {
+                    "Скрыть"
+                };
+                let hide = self.btn(
+                    container(self.label(visibility, 13., 221))
+                        .center_x(68)
+                        .center_y(28),
+                    Msg::Hide(p.id),
+                    0,
+                    61,
+                );
+                let mut r = row![icon("steam", 19., GRAY), title]
+                    .align_y(Center)
+                    .spacing(8);
+                if !is_hidden && crate::friend_code(p.id).is_some() {
+                    r = r.push(self.friend_button(p.id));
+                }
+                let r = r.push(edit).push(hide);
+                col = col.push(
+                    container(r)
+                        .width(Fill)
+                        .padding(9)
+                        .style(move |_| surface(colors.raised, colors.edge, COVER_RADIUS)),
+                );
+            }
+        }
+        col.into()
+    }
+    fn refresh_button(&self) -> El {
+        let Some(local) = &self.local else {
+            return space().into();
+        };
+        let text = if local.scanning {
+            "Сканирование…"
+        } else {
+            "Обновить"
+        };
+        let mut r = row![icon("refresh", 15., 201)].spacing(8).align_y(Center);
+        if self.size.width > 1080. && !self.prefs.list {
+            r = r.push(self.label(text, 13., 205))
+        }
+        self.hint(
+            self.btn(r, Msg::Refresh, 0, 54).padding([6, 10]),
+            if local.scanning {
+                "Сканирование…"
+            } else {
+                "Обновить библиотеку · F5"
+            },
+            widget::tooltip::Position::Bottom,
+        )
+    }
+    fn side(&self) -> f32 {
+        if !self.prefs.sidebar || !self.can_pin() {
+            0.
+        } else {
+            (self.size.width * 0.16).clamp(200., 240.).round()
+                + if self.compact() { 0. } else { 16. }
+        }
+    }
+    fn margin(&self) -> f32 {
+        (self.size.width * 0.022).clamp(16., 28.).round() + if self.compact() { 0. } else { 4. }
+    }
+    fn nav_item(&self, filter: Filter, name: &str) -> El {
+        let active = self.db.filter == filter;
+        let tint = if active { WHITE } else { 200 };
+        let title = self
+            .label(
+                if matches!(filter, Filter::Collection(_) | Filter::Account(_)) {
+                    let available = if self.panel == Panel::Navigation {
+                        216.
+                    } else {
+                        (self.side() - 98.).max(102.)
+                    };
+                    self.caption(&self.title(filter), available, 14.)
+                } else {
+                    self.title(filter)
+                },
+                14.,
+                tint,
+            )
+            .font(self.face(if active {
+                Weight::Semibold
+            } else {
+                Weight::Normal
+            }));
+        let body = row![
+            icon(name, 15., tint),
+            container(title).width(Fill).clip(true),
+            self.label(self.db.count(filter).to_string(), 12., tint)
+        ]
+        .spacing(9)
+        .align_y(Center);
+        self.btn(
+            container(body).center_y(self.nav_height()).padding([0, 9]),
+            Msg::Filter(filter),
+            if active { self.colors().selected } else { 0 },
+            0,
+        )
+        .width(Fill)
+        .into()
+    }
+    fn title(&self, f: Filter) -> String {
+        match f {
+            Filter::Hidden => "Скрытые в Steam",
+            Filter::Family => "Steam Family",
+            Filter::Personal => "Личные",
+            Filter::Games => "Игры",
+            Filter::Software => "Программы",
+            Filter::Demos => "Демоверсии",
+            Filter::All => "Все игры",
+            Filter::Installed => "Установлено",
+            Filter::Missing => "Не установлено",
+            Filter::Starred => "Избранное",
+            Filter::Account(a) if self.local.is_some() => self
+                .local
+                .as_ref()
+                .and_then(|l| l.info.profiles.get(a))
+                .map_or("Steam", |p| self.prefs.name(p)),
+            Filter::Account(a) => ACCOUNTS[a],
+            Filter::Collection(k) => self
+                .db
+                .org
+                .collections
+                .get(k)
+                .map_or("Коллекция", |c| &c.name),
+        }
+        .into()
+    }
+    fn navigation(&self, all: bool) -> El {
+        let mut col = column![].spacing(2);
+        for (k, name) in GROUPS.iter().enumerate() {
+            if !all && !self.prefs.enabled[k] {
+                continue;
+            }
+            let folded = self.prefs.folded[k] && !all;
+            let arrow = icon(if folded { "next" } else { "down" }, 13., 157);
+            let name = self
+                .label(*name, 13., 161)
+                .font(self.face(Weight::Semibold));
+            let head = container(row![arrow, name].align_y(Center).spacing(10))
+                .center_y(28)
+                .padding([0, 10])
+                .width(Fill);
+            let mut r = row![].align_y(Center);
+            r = if all {
+                r.push(head)
+            } else {
+                r.push(self.btn(head, Msg::Fold(k), 0, 0).width(Fill))
+            };
+            if !folded && k == 1 {
+                r = r.push(self.square("plus", Msg::Show(Panel::New(None)), false, 28.))
+            }
+            if !folded && k == 2 {
+                r = r.push(self.square(
+                    "people",
+                    Msg::Show(if self.local.is_some() {
+                        Panel::Steam
+                    } else {
+                        Panel::Filters
+                    }),
+                    false,
+                    28.,
+                ))
+            }
+            if k != 0 {
+                col = col.push(v(8.))
+            }
+            col = col.push(r);
+            if folded {
+                continue;
+            }
+            match k {
+                0 => {
+                    for (f, n) in [
+                        (Filter::All, "lib"),
+                        (Filter::Installed, "screen"),
+                        (Filter::Missing, "dl"),
+                        (Filter::Starred, "star"),
+                    ] {
+                        col = col.push(self.nav_item(f, n))
+                    }
+                }
+                1 => {
+                    for i in 0..self.db.org.collections.len() {
+                        col = col.push(self.nav_item(Filter::Collection(i), "folder"))
+                    }
+                }
+                _ if self.local.is_some() => {
+                    col = col.push(self.steam_profiles(true));
+                }
+                _ => {
+                    for i in 0..ACCOUNTS.len() {
+                        col = col.push(self.nav_item(Filter::Account(i), "steam"))
+                    }
+                }
+            }
+        }
+        col.into()
+    }
+    fn sidebar(&self) -> El {
+        let col = column![
+            v(12.),
+            smooth(rail(self.navigation(false)).height(Fill)),
+            v(8.)
+        ]
+        .padding([0, 10]);
+        container(col).height(Fill).width(self.side()).into()
+    }
+    fn header(&self) -> Element<'_, Msg> {
+        let colors = self.colors();
+        let mut r = row![self.sidebar_control()].spacing(10).align_y(Center);
+        let search = text_input(
+            if self.size.width < 900. {
+                "Поиск игр"
+            } else {
+                "Поиск по всем играм"
+            },
+            &self.query,
+        )
+        .font(self.face(Weight::Normal))
+        .on_input(Msg::Search)
+        .id("search")
+        .padding([6, 0])
+        .size(14)
+        .style(field);
+        let end: El = if self.query.is_empty() {
+            container(self.label("Ctrl K", 11., 201))
+                .padding([2, 5])
+                .style(move |_| surface(colors.raised, 64, 4.))
+                .into()
+        } else {
+            self.square("close", Msg::Search(String::new()), false, 26.)
+        };
+        let bar = container(
+            row![icon("search", 16., GRAY), search, end]
+                .align_y(Center)
+                .spacing(9),
+        )
+        .padding([0, 10])
+        .center_y(32)
+        .width(if self.prefs.list {
+            320.
+        } else {
+            (self.size.width * 0.30).clamp(300., 460.)
+        })
+        .style(move |_| surface(colors.raised, colors.divider, 11.));
+        r = r.push(bar);
+        r = r.push(gap());
+        let a = if let Filter::Account(a) = self.db.filter
+            && self.local.is_none()
+        {
+            a
+        } else {
+            0
+        };
+        let avatar = container(
+            self.label(&ACCOUNTS[a][..1], 15., 20)
+                .font(self.face(Weight::Bold)),
+        )
+        .center(26)
+        .style(|_| surface(227, 0, 16.));
+        let user = row![avatar, self.bold(ACCOUNTS[a], 14.), icon("down", 12., GRAY)]
+            .align_y(Center)
+            .spacing(10);
+        r = r.push(if self.local.is_some() {
+            self.steam_button()
+        } else {
+            El::from(self.btn(user, Msg::Show(Panel::Filters), 0, 0).padding(5))
+        });
+        container(r)
+            .width(Fill)
+            .center_y(self.header_height())
+            .padding([0., self.margin()])
+            .into()
+    }
+
+    fn account(&self, i: usize, tile: Option<f32>) -> El {
+        let full = tile.is_none();
+        if self.local.is_some() {
+            return self.live_account(i, tile);
+        }
+        let Some(a) = self.db.owner(i) else {
+            let g = &self.db.games[i];
+            let line = row![
+                icon("steam", 15., GRAY),
+                self.label(format!("Steam   ·   {}", g.size), 12., GRAY)
+            ]
+            .spacing(6)
+            .align_y(Center);
+            return hit(container(line).center_y(18), Msg::Select(i));
+        };
+        let tint = if full { WHITE } else { GRAY };
+        let mut r = row![icon("steam", if full { 17. } else { 15. }, tint)]
+            .spacing(6)
+            .align_y(Center);
+        if full {
+            r = r.push(self.label("Steam  /", 13., tint))
+        }
+        r = r.push(self.label(ACCOUNTS[a], if full { 13. } else { 12. }, tint));
+        if !full && self.db.games[i].profiles.len() > 1 {
+            r = r.push(
+                container(self.label(
+                    format!("+{}", self.db.games[i].profiles.len() - 1),
+                    11.,
+                    203,
+                ))
+                .padding([1, 4])
+                .style(|_| surface(42, 0, 4.)),
+            );
+        }
+        let r = r.push(icon("down", 12., GRAY));
+        let body = container(r)
+            .center_y(if full { 40 } else { 18 })
+            .padding([0, if full { 15 } else { 0 }]);
+        self.btn(
+            body,
+            Msg::Show(Panel::Pick(i)),
+            if full { 29 } else { 0 },
+            if full { 81 } else { 0 },
+        )
+        .into()
+    }
+    fn play(&self, i: usize, w: impl Into<iced::Length>) -> El {
+        let (ico, title, action) = self.game_action(i);
+        let r = row![
+            icon(ico, 14., 15),
+            self.label(title, 14., 16).font(self.face(Weight::Semibold))
+        ]
+        .spacing(10)
+        .align_y(Center);
+        self.btn(container(r).center_x(w).center_y(40), action, 247, 0)
+            .into()
+    }
+    fn recent(&self, w: f32, index: usize) -> El {
+        let colors = self.colors();
+        let g = &self.db.games[index];
+        let live = self.local.is_some();
+        let meta = row![
+            icon(if live { "steam" } else { "clock" }, 14., GRAY),
+            self.label(
+                if live {
+                    format!("Steam   ·   {}   ·   Установлено", g.size)
+                } else {
+                    format!("{} ч   ·   {}   ·   Установлено", g.hours, g.last)
+                },
+                12.,
+                GRAY
+            )
+        ]
+        .align_y(Center)
+        .spacing(8);
+        let actions: El =
+            if live && !self.local_only() && !self.launch_users(index).is_empty() && w >= 735. {
+                row![
+                    self.live_account(index, None),
+                    self.launch_button(
+                        index,
+                        if self.selected_user(index).is_some() {
+                            106
+                        } else {
+                            176
+                        }
+                    )
+                ]
+                .align_y(Center)
+                .spacing(8)
+                .into()
+            } else if live {
+                self.btn(
+                    row![
+                        self.label("Подробнее", 13., 18)
+                            .font(self.face(Weight::Semibold)),
+                        icon("next", 14., 18)
+                    ]
+                    .align_y(Center)
+                    .spacing(10),
+                    Msg::Select(index),
+                    245,
+                    0,
+                )
+                .padding([7, 12])
+                .into()
+            } else {
+                row![self.account(index, None), self.play(index, 118)]
+                    .align_y(Center)
+                    .spacing(10)
+                    .into()
+            };
+        if self.prefs.resume == 2 {
+            let h = (w * 0.31).clamp(240., 420.);
+            let shade = iced::gradient::Linear::new(iced::Degrees(90.))
+                .add_stop(0., c(20))
+                .add_stop(0.35, c(20).scale_alpha(0.92))
+                .add_stop(0.87, Color::TRANSPARENT);
+            let info = column![
+                self.label(
+                    if live {
+                        "НЕДАВНО НА ЭТОМ ПК"
+                    } else {
+                        "ПРОДОЛЖИТЬ ИГРУ"
+                    },
+                    11.,
+                    200
+                ),
+                self.fitted_title(&g.name, w * 0.64, (w * 0.042).min(55.)),
+                meta,
+                v(12.),
+                actions
+            ]
+            .spacing(12);
+            return stack![
+                self.photo(&self.db.games[index].art.hero, Fill, h, HERO_RADIUS),
+                container(info)
+                    .center_y(h)
+                    .width(Fill)
+                    .padding([0., w * 0.04])
+                    .style(move |_| container::Style {
+                        background: Some(iced::Gradient::Linear(shade).into()),
+                        border: stroke(0, HERO_RADIUS),
+                        ..Default::default()
+                    }),
+                corners(Fill, h, HERO_RADIUS, colors.library)
+            ]
+            .width(Fill)
+            .into();
+        }
+        let actions_width =
+            if live && (w < 735. || self.local_only() || self.launch_users(index).is_empty()) {
+                134.
+            } else {
+                360.
+            };
+        let room = w - actions_width - if w > 720. { 140. } else { 28. };
+        let info = column![self.fitted_title(&g.name, room.max(100.), 16.), meta].spacing(4);
+        let mut r = row![].align_y(Center).spacing(12);
+        if w > 720. {
+            r = r.push(hit(
+                self.rounded_photo(&g.art.head, 100, 46., CONTROL_RADIUS, colors.raised),
+                Msg::Select(index),
+            ))
+        }
+        r = r
+            .push(
+                container(self.btn(info, Msg::Select(index), 0, 0).padding(4))
+                    .width(Fill)
+                    .clip(true),
+            )
+            .push(actions);
+        container(r)
+            .center_y(60)
+            .width(Fill)
+            .padding([0, 8])
+            .style(move |_| surface(colors.raised, colors.edge, 14.))
+            .into()
+    }
+    fn tile(&self, i: usize, w: f32, h: f32) -> El {
+        let g = &self.db.games[i];
+
+        let badge = container(icon("steam", 16., WHITE))
+            .center(26)
+            .style(|_| container::Style {
+                background: Some(c(12).scale_alpha(0.82).into()),
+                border: Border {
+                    radius: iced::border::Radius::default()
+                        .top_left(COVER_RADIUS)
+                        .bottom_right(COVER_RADIUS),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        let cover = stack![self.photo(&g.art.cover, w, h, COVER_RADIUS), badge];
+        let transfer = self.download_status(g.id);
+        let mut base = hit(cover, Msg::Select(i));
+        let starred = self.db.starred(i);
+        let star = self.btn(
+            container(icon(if starred { "filled" } else { "star" }, 15., WHITE)).center(24),
+            Msg::Star(g.id),
+            31,
+            0,
+        );
+        let favorite = container(star).align_right(w).padding(7);
+        let art: El = if let Some(status) = transfer {
+            base = stack![base, self.cover_progress(g.id, w, h, &status)].into();
+            if starred {
+                stack![base, favorite].into()
+            } else {
+                hover(base, favorite)
+            }
+        } else {
+            let quick = self.cover_button(i, w, h);
+            if starred {
+                stack![hover(base, quick), favorite].into()
+            } else {
+                hover(base, stack![quick, favorite])
+            }
+        };
+        let art = stack![art, corners(w, h, COVER_RADIUS, self.colors().library)];
+        let size = if w < 145. { 12. } else { 13. };
+        let short = self.caption(&g.name, w, size);
+        let truncated = short != g.name;
+        let title = self
+            .label(short, size, WHITE)
+            .font(self.face(Weight::Semibold));
+        let title = container(hit(title, Msg::Select(i)))
+            .width(w)
+            .height(17)
+            .clip(true);
+        let title: El = if truncated {
+            widget::tooltip(
+                title,
+                container(
+                    self.label(&g.name, 13., WHITE)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                )
+                .max_width(360)
+                .padding(7)
+                .style(|_| surface(36, 59, CONTROL_RADIUS)),
+                widget::tooltip::Position::Top,
+            )
+            .gap(4)
+            .into()
+        } else {
+            title.into()
+        };
+        column![art, v(3.), title, self.account(i, Some(w))]
+            .spacing(1)
+            .width(w)
+            .into()
+    }
+    fn toolbar(&self, n: usize, w: f32) -> El {
+        let s = match self.db.sort {
+            Sort::Recent if w >= 850. => "Сначала недавние",
+            Sort::Recent => "Недавние",
+            Sort::Name => "По названию",
+            Sort::Hours => "По времени",
+        };
+        let name = if self.query.is_empty() {
+            let name = self.title(self.db.filter);
+            let max_title = if w < 505. {
+                (w - 160.).max(76.)
+            } else if w < 760. {
+                w - 360.
+            } else {
+                w - 525.
+            };
+            self.caption(&name, max_title, 18.)
+        } else {
+            "Результаты".into()
+        };
+        let mut sort = row![icon("sort", 15., 200)].spacing(8).align_y(Center);
+        if w >= 560. && (self.local.is_none() || w >= 760.) {
+            sort = sort
+                .push(self.label(s, 13., 204))
+                .push(icon("down", 12., 175))
+        }
+        let sort = self.hint(
+            self.btn(sort, Msg::Show(Panel::Order), 0, 0).padding(7),
+            &format!("Сортировка · {s}"),
+            widget::tooltip::Position::Bottom,
+        );
+        let filter = self
+            .btn(
+                row![icon("filter", 15., 200), self.label("Фильтры", 13., 204)]
+                    .align_y(Center)
+                    .spacing(8),
+                Msg::Show(Panel::Filters),
+                0,
+                49,
+            )
+            .padding([6, 10]);
+        let filter = widget::tooltip(
+            filter,
+            container(self.label(
+                if self.local.is_some() {
+                    "Доступ и тип приложения"
+                } else {
+                    "Разделы и аккаунты"
+                },
+                13.,
+                WHITE,
+            ))
+            .padding([7, 10])
+            .style(|_| surface(36, 64, CONTROL_RADIUS)),
+            widget::tooltip::Position::Bottom,
+        )
+        .gap(5);
+        let heading = row![
+            self.bold(name, if w < 610. { 16. } else { 18. }),
+            self.label(n.to_string(), 13., 156)
+        ]
+        .align_y(Center)
+        .spacing(8);
+        let mut left = row![container(heading).width(Fill).clip(true)]
+            .align_y(Center)
+            .spacing(4);
+        if let Filter::Collection(index) = self.db.filter {
+            for (symbol, panel, tip) in [
+                ("plus", Panel::Members(index), "Выбрать игры"),
+                ("edit", Panel::EditCollection(index), "Изменить коллекцию"),
+            ] {
+                left = left.push(
+                    widget::tooltip(
+                        self.square(symbol, Msg::Show(panel), false, 28.),
+                        container(self.label(tip, 12., WHITE))
+                            .padding([6, 9])
+                            .style(|_| surface(36, 64, CONTROL_RADIUS)),
+                        widget::tooltip::Position::Bottom,
+                    )
+                    .gap(5),
+                );
+            }
+        }
+        let actions = row![sort, filter]
+            .extend(self.local.as_ref().map(|_| self.refresh_button()))
+            .spacing(8)
+            .align_y(Center);
+        if w < 505. {
+            column![
+                container(left).center_y(36),
+                container(actions).center_y(38)
+            ]
+            .into()
+        } else {
+            container(
+                row![container(left).width(Fill), actions]
+                    .spacing(8)
+                    .align_y(Center),
+            )
+            .center_y(48)
+            .into()
+        }
+    }
+    fn row_art(&self, w: f32) -> f32 {
+        (if w < 690. { 30. } else { 36. }) + if self.compact() { 0. } else { 8. }
+    }
+    fn list_item(&self, i: usize, active: bool, w: f32) -> El {
+        let g = &self.db.games[i];
+        let h = self.row_art(w);
+        let title_width = w
+            - (h * 2.15).round()
+            - 52.
+            - if w >= 560. { 116. } else { 0. }
+            - if w >= 625. { 105. } else { 0. }
+            - if w >= 740. { 88. } else { 0. };
+        let mut r = row![
+            self.rounded_photo(
+                &g.art.head,
+                (h * 2.15).round(),
+                h,
+                CONTROL_RADIUS,
+                if active {
+                    self.colors().selected
+                } else {
+                    self.colors().library
+                }
+            ),
+            container(self.fitted_title(&g.name, title_width, if w < 690. { 12. } else { 13. }))
+                .width(Fill)
+                .clip(true)
+        ]
+        .spacing(10)
+        .align_y(Center);
+        if w >= 625. {
+            let user = if self.local.is_none()
+                && let Some(a) = self.db.owner(i)
+            {
+                ACCOUNTS[a]
+            } else {
+                "Steam"
+            };
+            r = r.push(
+                container(
+                    row![icon("steam", 15., GRAY), self.label(user, 13., GRAY)]
+                        .align_y(Center)
+                        .spacing(6),
+                )
+                .width(95),
+            )
+        }
+        if w >= 740. {
+            r = r.push(
+                self.label(
+                    if self.local.is_some() && g.installed_bytes.is_none() {
+                        "—".into()
+                    } else if self.local.is_some() {
+                        g.size.clone()
+                    } else {
+                        format!("{} ч", g.hours)
+                    },
+                    13.,
+                    GRAY,
+                )
+                .width(78),
+            )
+        }
+        let transfer = self.download_status(g.id);
+        let (ico, status) = if let Some(status) = transfer.as_deref() {
+            ("dl", status)
+        } else if g.installed {
+            ("check", "Установлено")
+        } else {
+            ("dl", "Установить")
+        };
+        r = r.push(icon(ico, 14., 192));
+        if w >= 560. {
+            r = r.push(
+                self.label(self.caption(status, 106., 12.), 12., 192)
+                    .width(106),
+            )
+        }
+        let r = container(r).center_y(h + 12.).padding([0, 9]);
+        column![
+            self.btn(
+                r,
+                Msg::Select(i),
+                if active { self.colors().selected } else { 0 },
+                0
+            )
+            .width(Fill),
+            container(space())
+                .height(1)
+                .width(Fill)
+                .style(|_| surface(39, 0, 0.))
+        ]
+        .into()
+    }
+    fn feed(&self) -> El {
+        let ids = self.db.ids(&self.query);
+        let selected = ids
+            .iter()
+            .copied()
+            .find(|&i| i == self.selected)
+            .or_else(|| ids.first().copied());
+        let detail = if self.prefs.list && selected.is_some() {
+            (self.size.width * 0.3).clamp(315., 510.).round()
+        } else {
+            0.
+        };
+        let m = self.margin();
+        let w = self.content_width() - detail;
+        let mut body = column![].width(Fill).padding([0., m]);
+        if !self.prefs.list
+            && self.prefs.resume != 0
+            && self.query.is_empty()
+            && self.db.filter == Filter::All
+            && let Some(index) = self.db.recent(self.local.is_some())
+        {
+            body = body.push(self.recent(w, index))
+        }
+        if let Some(local) = &self.local
+            && (local.stale || local.info.problems > 0)
+        {
+            let text = if local.stale {
+                "Не удалось обновить библиотеку. Показаны предыдущие данные."
+            } else {
+                "Часть данных Steam недоступна. Подробнее в меню Steam."
+            };
+            body = body.push(
+                self.btn(self.label(text, 13., 203), Msg::Show(Panel::Steam), 33, 51)
+                    .padding(10),
+            );
+        }
+        if self.library_error {
+            body = body.push(
+                self.label(
+                    "Избранное и коллекции доступны только до выхода. Проверьте файл library.json.",
+                    13.,
+                    208,
+                )
+                .wrapping(text::Wrapping::Word),
+            );
+        }
+        body = body.push(self.toolbar(ids.len(), w));
+        if let Some(local) = &self.local
+            && self.db.games.is_empty()
+        {
+            let (title, note) = if local.scanning {
+                ("Собираем библиотеку Steam", "Читаем локальные библиотеки…")
+            } else if self.save_error && self.file.is_none() {
+                (
+                    "Настройки недоступны",
+                    "Проверьте settings.json и откройте GameJetty снова. Видимость профилей не удалось определить.",
+                )
+            } else if !local.info.found && !local.info.archives.is_empty() {
+                (
+                    "Steam не найден",
+                    "Сохранённые AppID доступны в разделе «Настройки → Данные».",
+                )
+            } else if !local.info.found {
+                (
+                    "Steam не найден",
+                    "Откройте Steam на этом ПК и обновите библиотеку.",
+                )
+            } else {
+                (
+                    "Нет установленных игр",
+                    "Проверьте доступность папок в меню Steam.",
+                )
+            };
+            let empty = column![
+                icon("steam", 42., 153),
+                self.bold(title, 21.),
+                self.label(note, 14., GRAY),
+                self.steam_button()
+            ]
+            .spacing(15)
+            .align_x(Center);
+            return body
+                .push(container(empty).center_x(Fill).center_y(275))
+                .height(Fill)
+                .into();
+        }
+        if ids.is_empty() {
+            let (symbol, title, action, msg) = match (self.db.filter, self.query.trim().is_empty())
+            {
+                (Filter::Collection(index), true) => (
+                    "folder",
+                    if self
+                        .db
+                        .org
+                        .collections
+                        .get(index)
+                        .is_some_and(|group| group.games.is_empty())
+                    {
+                        "Коллекция пуста"
+                    } else {
+                        "Сейчас нет доступных игр"
+                    },
+                    "Выбрать игры",
+                    Msg::Show(Panel::Members(index)),
+                ),
+                (Filter::Starred, true) => (
+                    "star",
+                    "В избранном пока пусто",
+                    "Выбрать игру в библиотеке",
+                    Msg::Filter(Filter::All),
+                ),
+                (_, false) => (
+                    "search",
+                    "Игры не найдены",
+                    "Сбросить поиск",
+                    Msg::Search(String::new()),
+                ),
+                _ => (
+                    "search",
+                    "Игры не найдены",
+                    "Вернуться ко всем играм",
+                    Msg::Filter(Filter::All),
+                ),
+            };
+            let reset = self
+                .btn(self.label(action, 14., WHITE), msg, 39, 70)
+                .padding(12);
+            let empty = column![icon(symbol, 32., 150), self.bold(title, 20.), reset]
+                .align_x(Center)
+                .spacing(18);
+            body = body.push(container(empty).center_x(Fill).center_y(260));
+        } else if self.prefs.list {
+            let mut labels = row![self.label("ИГРА", 10., 155).width(Fill)].spacing(10);
+            if w >= 625. {
+                labels = labels.push(
+                    self.label(
+                        if self.local.is_some() {
+                            "МАГАЗИН"
+                        } else {
+                            "АККАУНТ"
+                        },
+                        10.,
+                        155,
+                    )
+                    .width(95),
+                )
+            }
+            if w >= 740. {
+                labels = labels.push(
+                    self.label(
+                        if self.local.is_some() {
+                            "РАЗМЕР"
+                        } else {
+                            "В ИГРЕ"
+                        },
+                        10.,
+                        155,
+                    )
+                    .width(78),
+                )
+            }
+            if w >= 560. {
+                labels = labels.push(self.label("СТАТУС", 10., 155).width(130))
+            }
+            body = body.push(container(labels).padding([6, 9]));
+            let step = self.row_art(w) + 13.;
+            let range = crate::motion::rows(ids.len(), step, self.motion.anchor, self.size.height);
+            body = body.push(v(range.start as f32 * step));
+            for &i in &ids[range.clone()] {
+                body = body.push(self.list_item(i, Some(i) == selected, w));
+            }
+            body = body.push(v((ids.len() - range.end) as f32 * step));
+        } else {
+            let n = columns(w, self.prefs.cover_size);
+            let (gutter, row_gap) = self.grid_spacing();
+            let available = w - (n - 1) as f32 * gutter;
+            let height = (available / n as f32 * 1.5).round();
+            // Art + 3px gap, 17px title, 18px account and 3 x 1px spacing.
+            let step = height + 41. + row_gap;
+            let count = ids.len().div_ceil(n);
+            let range = crate::motion::rows(count, step, self.motion.anchor, self.size.height);
+            body = body.push(v(range.start as f32 * step));
+            for chunk in ids.chunks(n).skip(range.start).take(range.len()) {
+                let mut r = row![].spacing(gutter);
+                for (j, &i) in chunk.iter().enumerate() {
+                    let boundary = |x: usize| (available * x as f32 / n as f32).round();
+                    r = r.push(self.tile(i, boundary(j + 1) - boundary(j), height));
+                }
+                body = body.push(r.height(height + 41.)).push(v(row_gap))
+            }
+            body = body.push(v((count - range.end) as f32 * step));
+        }
+        let feed = self
+            .motion
+            .smooth(rail(body.push(v(24.))).id("games").width(Fill).height(Fill));
+        if self.prefs.list
+            && let Some(i) = selected
+        {
+            let colors = self.colors();
+            let pane = container(smooth(rail(self.details(i, detail)).height(Fill)))
+                .width(detail)
+                .height(Fill)
+                .style(move |_| surface(colors.raised, 0, 14.));
+            row![feed, pane].height(Fill).into()
+        } else {
+            feed
+        }
+    }
+
+    fn profiles(&self, i: usize) -> El {
+        let mut col = column![].spacing(7);
+        for &a in self.db.games[i].profiles {
+            let active = Some(a) == self.db.owner(i);
+            let name =
+                column![self.bold(ACCOUNTS[a], 14.), self.label("Steam", 11., GRAY)].spacing(2);
+            let dot = container(
+                container(space())
+                    .width(8)
+                    .height(8)
+                    .style(move |_| surface(if active { 244 } else { 33 }, 0, 5.)),
+            )
+            .center(16)
+            .style(move |_| surface(33, if active { 241 } else { 110 }, 9.));
+            let r = row![icon("steam", 21., WHITE), name, gap(), dot]
+                .align_y(Center)
+                .spacing(13);
+            col = col.push(
+                self.btn(
+                    r,
+                    Msg::Owner(i, a),
+                    if active { 44 } else { 33 },
+                    if active { 155 } else { 54 },
+                )
+                .padding([10, 14])
+                .width(Fill),
+            );
+        }
+        col.into()
+    }
+    fn details(&self, i: usize, w: f32) -> El {
+        let g = &self.db.games[i];
+        let h = (w * 0.52).min(255.);
+        let background = if self.prefs.list {
+            self.colors().raised
+        } else {
+            self.colors().dialog
+        };
+        let shade = iced::gradient::Linear::new(iced::Degrees(180.))
+            .add_stop(0.58, Color::TRANSPARENT)
+            .add_stop(1., c(background));
+        let art = stack![
+            self.photo(&self.db.games[i].art.hero, Fill, h, COVER_RADIUS),
+            container(space())
+                .width(Fill)
+                .height(h)
+                .style(move |_| container::Style {
+                    background: Some(iced::Gradient::Linear(shade).into()),
+                    ..Default::default()
+                }),
+            corners(Fill, h, COVER_RADIUS, background)
+        ]
+        .width(Fill);
+        let status = if g.installed {
+            "УСТАНОВЛЕНО"
+        } else {
+            "НЕ УСТАНОВЛЕНО"
+        };
+        let size = self
+            .label(format!("{status}   /   {}", g.size), 11., GRAY)
+            .font(self.face(Weight::Semibold));
+        let time = if g.last.is_empty() {
+            "Ещё не запускали".into()
+        } else {
+            format!("{} ч   ·   {}", g.hours, g.last)
+        };
+        let title = self
+            .bold(&g.name, if w < 390. { 24. } else { 30. })
+            .wrapping(text::Wrapping::Word);
+        let meta = row![icon("clock", 14., GRAY), self.label(time, 13., GRAY)]
+            .align_y(Center)
+            .spacing(6);
+        let fav = self.btn(
+            container(icon(
+                if self.db.starred(i) { "filled" } else { "star" },
+                18.,
+                WHITE,
+            ))
+            .center(34),
+            Msg::Star(self.db.games[i].id),
+            0,
+            68,
+        );
+
+        let add = self.btn(
+            container(
+                row![
+                    icon("folder", 16., GRAY),
+                    self.label("В коллекцию", 13., GRAY)
+                ]
+                .spacing(10)
+                .align_y(Center),
+            )
+            .center_x(Fill)
+            .center_y(36),
+            Msg::Show(Panel::Groups(i)),
+            0,
+            0,
+        );
+        if let Some(local) = &self.local {
+            let pad = if w < 390. { 14. } else { 18. };
+            let cover = if w < 390. { 60. } else { 74. };
+            let meta = column![
+                self.label(
+                    if let Some(status) = self.download_status(g.id) {
+                        status
+                    } else if g.installed {
+                        format!("Установлено  ·  {}", g.size)
+                    } else {
+                        "Не установлено".into()
+                    },
+                    12.,
+                    GRAY
+                ),
+                self.bold(&g.name, if w < 390. { 17. } else { 20. })
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                row![
+                    icon("steam", 15., GRAY),
+                    self.label(format!("Steam  ·  AppID {}", g.id), 12., GRAY)
+                ]
+                .align_y(Center)
+                .spacing(7)
+            ]
+            .spacing(6)
+            .width(Fill);
+            let heading = row![
+                self.rounded_photo(&g.art.cover, cover, cover * 1.5, CONTROL_RADIUS, background),
+                meta
+            ]
+            .spacing(12)
+            .align_y(Center);
+            let mut col = column![
+                container(heading).padding(iced::Padding {
+                    right: if self.prefs.list { 0. } else { 27. },
+                    ..Default::default()
+                }),
+                v(4.)
+            ]
+            .spacing(8);
+            if self.downloads.busy(g.id) {
+                col = col.push(self.download_in_card(g.id));
+            } else if !self.local_only() && !self.launch_users(i).is_empty() {
+                col = col
+                    .push(self.bold(
+                        if g.installed {
+                            "Аккаунт для запуска"
+                        } else {
+                            "Аккаунт для установки"
+                        },
+                        14.,
+                    ))
+                    .push(self.launch_choices(i));
+                col = col.push(self.launch_button(i, Fill));
+            } else if !g.access.is_empty() {
+                col = col.push(self.bold(
+                    if self.db.filter == Filter::Hidden {
+                        "Скрыто на аккаунтах Steam"
+                    } else {
+                        "Аккаунты"
+                    },
+                    14.,
+                ));
+                for (idx, access) in self.db.visible_access(i) {
+                    let source = match (access.own, access.family) {
+                        (true, 0) => "Личная".to_owned(),
+                        (true, _) => "Личная и Steam Family".to_owned(),
+                        _ => "Steam Family".to_owned(),
+                    };
+                    let account = self
+                        .label(self.prefs.name(&local.info.profiles[idx]), 13., 222)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .width(Fill);
+                    let line = row![
+                        icon("steam", 15., GRAY),
+                        account,
+                        self.label(source, 12., GRAY)
+                    ]
+                    .align_y(Center)
+                    .spacing(6);
+                    col = col.push(
+                        container(line)
+                            .padding([7, 9])
+                            .style(|_| surface(34, 48, CONTROL_RADIUS)),
+                    )
+                }
+            } else {
+                col = col.push(
+                    self.label(
+                        "Найдено на ПК. В загруженных списках Steam нет данных о доступе.",
+                        13.,
+                        GRAY,
+                    )
+                    .wrapping(text::Wrapping::Word),
+                )
+            }
+            if self.local_only() {
+                col = col.push(
+                    self.btn(
+                        row![
+                            self.label("Команды Steam отключены", 13., 197),
+                            icon("next", 13., GRAY)
+                        ]
+                        .align_y(Center)
+                        .spacing(6),
+                        Msg::Show(Panel::Privacy),
+                        0,
+                        0,
+                    )
+                    .padding([5, 4]),
+                );
+            }
+            if !g.paths.is_empty() {
+                col = col.push(v(1.)).push(self.bold("Папка установки", 14.));
+                for path in &g.paths {
+                    col = col.push(
+                        self.label(path.display().to_string(), 13., GRAY)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
+                }
+            }
+            let add = self
+                .btn(
+                    container(
+                        row![
+                            icon("folder", 16., 218),
+                            self.label("В коллекцию", 13., 224)
+                        ]
+                        .spacing(6)
+                        .align_y(Center),
+                    )
+                    .center_x(Fill)
+                    .center_y(34),
+                    Msg::Show(Panel::Groups(i)),
+                    37,
+                    65,
+                )
+                .width(Fill);
+            let mut buttons = row![fav, add].align_y(Center).spacing(8);
+            if !self.local_only()
+                && g.installed
+                && !self.downloads.busy(g.id)
+                && self.db.filter != Filter::Hidden
+            {
+                let delete = self.btn(
+                    container(
+                        row![icon("trash", 15., 193), self.label("Удалить", 13., 207)]
+                            .spacing(6)
+                            .align_y(Center),
+                    )
+                    .padding([0, 10])
+                    .center_y(34),
+                    Msg::Uninstall(g.id),
+                    0,
+                    58,
+                );
+                buttons = buttons.push(delete);
+            }
+            return col
+                .push(v(5.))
+                .push(buttons)
+                .padding(pad)
+                .width(Fill)
+                .into();
+        }
+        let actions = row![self.play(i, Fill), fav].spacing(10);
+        let col = column![
+            size,
+            title,
+            meta,
+            v(7.),
+            self.bold("Аккаунт для запуска", 14.),
+            self.profiles(i),
+            v(1.),
+            actions,
+            add,
+            v(16.)
+        ]
+        .spacing(8)
+        .padding([0., (w * 0.068).round()]);
+        column![container(art).padding([8, 8]), col]
+            .width(Fill)
+            .into()
+    }
+    fn modal(&self) -> Element<'_, Msg> {
+        let colors = self.colors();
+        let mut body = column![].spacing(4);
+        let mut width = 332.;
+        let heading = match self.panel {
+            Panel::Closed => return space().into(),
+            Panel::Launch => return self.launch_panel(),
+            Panel::Downloads => {
+                width = 594.;
+                body = body.push(self.downloads_page());
+                "Загрузки"
+            }
+            Panel::Details(i) => {
+                let close = self.btn(
+                    container(icon("close", 16., WHITE)).center(28),
+                    Msg::Show(Panel::Closed),
+                    26,
+                    60,
+                );
+                let close = container(close).align_right(Fill).padding(9);
+                return container(stack![
+                    container(smooth(rail(self.details(i, 440.))))
+                        .max_height(self.size.height - crate::frame::HEIGHT as f32 - 33.)
+                        .width(Fill),
+                    close
+                ])
+                .width(440)
+                .style(move |_| surface(colors.dialog, colors.divider + 6, PANEL_RADIUS))
+                .into();
+            }
+            Panel::Options
+            | Panel::Appearance
+            | Panel::Steam
+            | Panel::Library
+            | Panel::About
+            | Panel::Privacy
+            | Panel::Erase(_)
+            | Panel::Archive(..) => {
+                return self.settings_window();
+            }
+            Panel::Rename(id) => {
+                width = 406.;
+                let Some(profile) = self.profile(id) else {
+                    return space().into();
+                };
+                let field = text_input(&profile.name, &self.draft)
+                    .id("alias")
+                    .size(13)
+                    .padding(9)
+                    .style(|t, s| text_input::Style {
+                        background: c(19).into(),
+                        border: stroke(69, CONTROL_RADIUS),
+                        ..field(t, s)
+                    })
+                    .font(self.face(Weight::Normal))
+                    .on_input(Msg::Draft)
+                    .on_submit(Msg::SaveAlias(id));
+                let save = self
+                    .btn(
+                        self.label("Сохранить", 14., 20)
+                            .font(self.face(Weight::Semibold)),
+                        Msg::SaveAlias(id),
+                        241,
+                        0,
+                    )
+                    .padding([10, 16]);
+                let cancel = self
+                    .btn(
+                        self.label("Отмена", 14., GRAY),
+                        Msg::Show(Panel::Steam),
+                        0,
+                        0,
+                    )
+                    .padding([10, 12]);
+                body=body.push(self.label(format!("Steam   /   {}",profile.name),14.,202).wrapping(text::Wrapping::WordOrGlyph))
+                    .push(v(3.)).push(field)
+                    .push(self.label("Имя изменится только в GameJetty. Очистите поле, чтобы вернуть имя из Steam.",13.,GRAY).wrapping(text::Wrapping::Word))
+                    .push(v(10.)).push(row![gap(),cancel,save].spacing(10).align_y(Center));
+                "Имя в GameJetty"
+            }
+            Panel::Order => {
+                for (s, name) in [
+                    (Sort::Recent, "Сначала недавние"),
+                    (Sort::Name, "По названию"),
+                    (Sort::Hours, "По времени в игре"),
+                ] {
+                    if self.local.is_some() && s == Sort::Hours {
+                        continue;
+                    }
+                    body = body.push(self.choice("sort", name, Msg::Order(s), self.db.sort == s))
+                }
+                "Сортировка"
+            }
+            Panel::Navigation => {
+                body = body.push(self.navigation(true));
+                "Разделы"
+            }
+            Panel::Filters => {
+                for (f, n) in [
+                    (Filter::All, "lib"),
+                    (Filter::Installed, "screen"),
+                    (Filter::Missing, "dl"),
+                    (Filter::Starred, "star"),
+                ] {
+                    body = body.push(self.nav_item(f, n))
+                }
+                if self.local.is_some() {
+                    body = body
+                        .push(v(4.))
+                        .push(self.bold("Доступ", 14.))
+                        .push(self.nav_item(Filter::Personal, "steam"))
+                        .push(self.nav_item(Filter::Family, "people"))
+                        .push(self.nav_item(Filter::Hidden, "lib"))
+                        .push(v(4.))
+                        .push(self.bold("Тип", 14.));
+                    for f in [Filter::Games, Filter::Software, Filter::Demos] {
+                        body = body.push(self.nav_item(f, "lib"))
+                    }
+                } else {
+                    body = body.push(v(5.)).push(self.bold("Аккаунты", 14.));
+                    for a in 0..ACCOUNTS.len() {
+                        body = body.push(self.nav_item(Filter::Account(a), "steam"))
+                    }
+                }
+                "Фильтры"
+            }
+            Panel::Pick(i) if self.local.is_some() => {
+                width = 392.;
+                body=body.push(self.bold(&self.db.games[i].name,15.).wrapping(text::Wrapping::WordOrGlyph)).push(v(7.)).push(self.launch_choices(i)).push(v(6.)).push(self.label("Выбор сохранится для этой игры. Для смены профиля Steam потребуется подтверждение.",12.,GRAY).wrapping(text::Wrapping::Word));
+                if self.db.games[i].installed {
+                    "Аккаунт для запуска"
+                } else {
+                    "Аккаунт для установки"
+                }
+            }
+            Panel::Pick(i) => {
+                body = body
+                    .push(self.bold(&self.db.games[i].name, 16.))
+                    .push(self.profiles(i));
+                "Выбор аккаунта"
+            }
+            Panel::Groups(i) => {
+                for (j, group) in self.db.org.collections.iter().enumerate() {
+                    body = body.push(self.choice(
+                        "folder",
+                        &group.name,
+                        Msg::Assign(self.db.games[i].id, j),
+                        group.games.contains(&self.db.games[i].id),
+                    ))
+                }
+                body = body.push(self.choice(
+                    "plus",
+                    "Создать коллекцию",
+                    Msg::Show(Panel::New(Some(i))),
+                    false,
+                ));
+                "В коллекцию"
+            }
+            Panel::Members(index) => {
+                let Some(group) = self.db.org.collections.get(index) else {
+                    return space().into();
+                };
+                width = 472.;
+                let field = text_input("Найти игру по названию или AppID", &self.draft)
+                    .id("members")
+                    .size(14)
+                    .padding(9)
+                    .font(self.face(Weight::Normal))
+                    .style(|t, s| text_input::Style {
+                        background: c(17).into(),
+                        border: stroke(64, CONTROL_RADIUS),
+                        ..field(t, s)
+                    })
+                    .on_input(Msg::Draft);
+                let mut candidates = column![].spacing(2).padding(iced::Padding {
+                    right: 10.,
+                    ..Default::default()
+                });
+                let ids = self.db.ids_for(Filter::All, &self.draft);
+                if ids.is_empty() {
+                    candidates = candidates.push(
+                        container(self.label("Игры не найдены", 14., GRAY))
+                            .center_x(Fill)
+                            .center_y(70),
+                    );
+                }
+                for i in ids {
+                    let g = &self.db.games[i];
+                    let selected = group.games.contains(&g.id);
+                    let row = row![
+                        self.label(
+                            self.caption(&g.name, 356., 14.),
+                            14.,
+                            if selected { WHITE } else { 199 }
+                        )
+                        .width(Fill),
+                        icon(
+                            if selected { "check" } else { "plus" },
+                            16.,
+                            if selected { WHITE } else { 138 }
+                        )
+                    ]
+                    .align_y(Center)
+                    .spacing(12);
+                    candidates = candidates.push(
+                        self.btn(
+                            row,
+                            Msg::Assign(g.id, index),
+                            if selected { colors.selected } else { 0 },
+                            0,
+                        )
+                        .padding([8, 10])
+                        .width(Fill),
+                    );
+                }
+                body = body
+                    .push(self.label(self.caption(&group.name, 418., 14.), 14., 206))
+                    .push(v(4.))
+                    .push(field)
+                    .push(v(4.))
+                    .push(smooth(
+                        rail(candidates)
+                            .id("candidates")
+                            .height((self.size.height - 286.).clamp(170., 416.)),
+                    ))
+                    .push(v(6.))
+                    .push(
+                        row![
+                            self.label(
+                                format!(
+                                    "В коллекции  ·  {}",
+                                    self.db.count(Filter::Collection(index))
+                                ),
+                                13.,
+                                GRAY
+                            )
+                            .width(Fill),
+                            self.btn(self.bold("Готово", 13.), Msg::Show(Panel::Closed), 46, 67)
+                                .padding([7, 15])
+                        ]
+                        .align_y(Center),
+                    );
+                "Выбрать игры"
+            }
+            Panel::New(_) | Panel::EditCollection(_) => {
+                let (title, action, msg) = match self.panel {
+                    Panel::EditCollection(index) => (
+                        "Изменить коллекцию",
+                        "Сохранить",
+                        Msg::RenameCollection(index),
+                    ),
+                    Panel::New(game) => ("Новая коллекция", "Создать", Msg::Create(game)),
+                    _ => unreachable!(),
+                };
+                let name = text_input("Название коллекции", &self.draft)
+                    .id("new")
+                    .size(14)
+                    .padding(9)
+                    .style(|t, s| text_input::Style {
+                        background: c(19).into(),
+                        border: stroke(69, CONTROL_RADIUS),
+                        ..field(t, s)
+                    })
+                    .font(self.face(Weight::Normal))
+                    .on_input(Msg::Draft)
+                    .on_submit(msg.clone());
+                body = body.push(name).push(v(3.));
+                if self.valid_name() {
+                    body = body.push(self.choice("check", action, msg, false));
+                } else if !self.draft.trim().is_empty() {
+                    body = body.push(self.label("Такая коллекция уже есть", 13., 190));
+                }
+                if let Panel::EditCollection(index) = self.panel {
+                    body = body.push(self.choice(
+                        "trash",
+                        "Удалить коллекцию…",
+                        Msg::Show(Panel::DeleteCollection(index)),
+                        false,
+                    ));
+                }
+                title
+            }
+            Panel::DeleteCollection(index) => {
+                let Some(group) = self.db.org.collections.get(index) else {
+                    return space().into();
+                };
+                body = body
+                    .push(
+                        self.bold(format!("«{}»", group.name), 15.)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
+                    .push(
+                        self.label("Игры останутся в библиотеке и на диске.", 14., 200)
+                            .wrapping(text::Wrapping::Word),
+                    )
+                    .push(v(8.))
+                    .push(
+                        row![
+                            self.btn(
+                                self.label("Отмена", 13., 218),
+                                Msg::Show(Panel::Closed),
+                                0,
+                                49
+                            )
+                            .padding([8, 14]),
+                            gap(),
+                            self.btn(
+                                self.bold("Удалить коллекцию", 13.),
+                                Msg::RemoveCollection(index),
+                                43,
+                                64
+                            )
+                            .padding([8, 14]),
+                        ]
+                        .align_y(Center),
+                    );
+                "Удалить коллекцию?"
+            }
+            Panel::Demo(i) => {
+                let Some(a) = self.db.owner(i) else {
+                    return space().into();
+                };
+                body = body
+                    .push(self.rounded_photo(
+                        &self.db.games[i].art.head,
+                        Fill,
+                        150.,
+                        COVER_RADIUS,
+                        colors.shell,
+                    ))
+                    .push(self.bold(&self.db.games[i].name, 18.))
+                    .push(self.label(format!("Steam  /  {}", ACCOUNTS[a]), 14., GRAY))
+                    .push(v(7.))
+                    .push(
+                        self.label("В демоверсии запуск и установка игр отключены.", 14., 209)
+                            .wrapping(text::Wrapping::Word),
+                    );
+                "Демоверсия"
+            }
+            Panel::Keys => {
+                width = 375.;
+                for (title, key) in [
+                    ("Найти игру", "Ctrl + K"),
+                    ("Обновить библиотеку", "F5"),
+                    ("Меню приложения", "F10"),
+                    ("Перейти между пунктами", "← ↑ ↓ →"),
+                    ("Выбрать пункт", "Enter"),
+                    ("Закрыть меню или диалог", "Esc"),
+                    ("Выйти из GameJetty", "Alt + F4"),
+                ] {
+                    if key == "F5" && self.local.is_none() {
+                        continue;
+                    }
+                    body = body.push(
+                        container(
+                            row![
+                                self.label(title, 13., 220).width(Fill),
+                                self.label(key, 13., GRAY)
+                            ]
+                            .align_y(Center),
+                        )
+                        .padding([7, 4]),
+                    )
+                }
+                "Горячие клавиши"
+            }
+        };
+        let header = row![
+            self.bold(heading, 17.),
+            gap(),
+            self.square("close", Msg::Show(Panel::Closed), false, 28.)
+        ]
+        .align_y(Center);
+        let body = container(smooth(rail(column![header, v(10.), body].padding(
+            iced::Padding {
+                right: 8.,
+                ..Default::default()
+            },
+        ))))
+        .max_height(self.size.height - crate::frame::HEIGHT as f32 - 33.)
+        .width(width)
+        .padding(iced::Padding {
+            right: 8.,
+            ..iced::Padding::new(16.)
+        })
+        .style(move |_| surface(colors.shell, colors.divider + 6, PANEL_RADIUS));
+        body.into()
+    }
+    pub(super) fn view(&self) -> Element<'_, Msg> {
+        self.art.start_frame();
+        let content = self.page();
+        let colors = self.colors();
+        container(column![self.bar(), content].width(Fill).height(Fill))
+            .style(move |_| surface(colors.shell, 0, 0.))
+            .into()
+    }
+    fn steam_status(&self) -> String {
+        let Some(local) = &self.local else {
+            return "Деморежим".into();
+        };
+        if local.scanning {
+            return "Обновление библиотеки…".into();
+        }
+        if local.importing {
+            return "Загрузка игр из Steam…".into();
+        }
+        if self.local_only() {
+            return "Только локальные данные".into();
+        }
+        if local.stale {
+            return "Steam недоступен · сохранённые данные".into();
+        }
+        if !local.info.found {
+            return "Steam не найден".into();
+        }
+        if let Some(id) = local.info.active {
+            if self.prefs.hidden.contains(&id) {
+                return "Активный профиль скрыт".into();
+            }
+            if let Some(profile) = self.profile(id) {
+                return format!(
+                    "Сейчас в Steam  ·  {}",
+                    self.caption(self.prefs.name(profile), 240., 12.)
+                );
+            }
+        }
+        "Нет активного профиля Steam".into()
+    }
+    fn footer(&self) -> El {
+        let (count, bytes) = self.db.installations();
+        let usage = match bytes {
+            Some(n) => format!("Установлено {count}  ·  {}", crate::steam::disk_size(n)),
+            None => format!("Установлено {count}"),
+        };
+        let grip: El = if self.maximized {
+            space().width(8).into()
+        } else {
+            container(icon("grip", 20., 150))
+                .align_bottom(crate::frame::GRIP as f32)
+                .align_right(crate::frame::GRIP as f32)
+                .padding(2)
+                .into()
+        };
+        let status = row![
+            icon(
+                if self.local.is_some() {
+                    "steam"
+                } else {
+                    "info"
+                },
+                16.,
+                178
+            ),
+            self.label(self.steam_status(), 12., 193)
+        ]
+        .spacing(8)
+        .align_y(Center);
+        let account = self.btn(
+            container(status).padding([0, 8]).center_y(27),
+            Msg::Show(if self.local.is_some() {
+                Panel::Steam
+            } else {
+                Panel::About
+            }),
+            0,
+            0,
+        );
+        let active = !self.downloads.items.is_empty() || !self.downloads.waiting.is_empty();
+        let usage: El = if active && self.size.width < 1080. {
+            space().into()
+        } else {
+            row![icon("drive", 16., 178), self.label(usage, 12., 193)]
+                .spacing(8)
+                .align_y(Center)
+                .into()
+        };
+        let line = row![
+            container(account)
+                .width(iced::Length::FillPortion(1))
+                .height(27)
+                .clip(true),
+            self.download_footer(),
+            container(usage)
+                .align_right(iced::Length::FillPortion(1))
+                .clip(true),
+            grip,
+        ]
+        .spacing(6)
+        .align_y(Center);
+        container(line)
+            .padding(iced::Padding {
+                left: 8.,
+                ..Default::default()
+            })
+            .width(Fill)
+            .center_y(FOOTER_HEIGHT)
+            .into()
+    }
+    fn page(&self) -> Element<'_, Msg> {
+        let colors = self.colors();
+        let left: El = if self.side() > 0. {
+            self.sidebar()
+        } else {
+            space().width(INSET).into()
+        };
+        let content = column![self.header(), self.feed()].width(Fill).height(Fill);
+        let library = container(content)
+            .padding(iced::Padding {
+                bottom: 6.,
+                ..iced::Padding::new(PANEL_PAD)
+            })
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| surface(colors.library, colors.edge, PANEL_RADIUS));
+        let base = column![
+            row![left, library, space().width(INSET)].height(Fill),
+            self.footer()
+        ]
+        .width(Fill)
+        .height(Fill);
+        // Keep the library at the same widget path while overlays appear.
+        // Replacing its parent would discard the scroll offset on each menu.
+        let mut layers = stack![base];
+        if self.panel != Panel::Closed {
+            let mask = container(opaque(self.modal()))
+                .center(Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::BLACK.scale_alpha(0.67).into()),
+                    ..Default::default()
+                });
+            layers = layers.push(opaque(mouse_area(mask).on_press(Msg::Show(Panel::Closed))));
+        }
+        if let Some(tab) = self.menu {
+            layers = layers
+                .push(opaque(
+                    mouse_area(space().width(Fill).height(Fill))
+                        .on_press(Msg::Dismiss)
+                        .on_right_press(Msg::Dismiss),
+                ))
+                .push(self.popup(tab));
+        }
+        layers.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn masks_round_the_four_outer_corners_without_covering_the_center() {
+        use resvg::{tiny_skia, usvg};
+        for (i, angle) in [0, 90, 180, 270].into_iter().enumerate() {
+            let tree = usvg::Tree::from_str(&corner_svg(angle), &usvg::Options::default()).unwrap();
+            let mut canvas = tiny_skia::Pixmap::new(24, 24).unwrap();
+            resvg::render(&tree, tiny_skia::Transform::default(), &mut canvas.as_mut());
+            for (j, (x, y)) in [(0, 0), (23, 0), (23, 23), (0, 23)].into_iter().enumerate() {
+                let alpha = canvas.pixel(x, y).unwrap().alpha();
+                if i == j {
+                    assert_eq!(alpha, 255);
+                } else {
+                    assert!(alpha < 16);
+                }
+            }
+            assert_eq!(canvas.pixel(12, 12).unwrap().alpha(), 0);
+        }
+    }
+
+    #[test]
+    fn footer_respects_active_profile_visibility_and_local_alias() {
+        let mut app = App::default();
+        let mut local = crate::Local::default();
+        local.info.found = true;
+        local.info.active = Some(1);
+        local.info.profiles.push(crate::steam::Profile {
+            id: 1,
+            name: "Guest".into(),
+        });
+        app.local = Some(local);
+        app.prefs.rename(
+            &crate::steam::Profile {
+                id: 1,
+                name: "Guest".into(),
+            },
+            "Main",
+        );
+        assert!(app.steam_status().contains("Main"));
+        app.prefs.toggle(1);
+        assert_eq!(app.steam_status(), "Активный профиль скрыт");
+        let _ = app.update(Msg::Active(None));
+        assert_eq!(app.steam_status(), "Нет активного профиля Steam");
+    }
+    #[test]
+    fn cover_press_does_not_follow_a_different_game_after_resort() {
+        use iced::advanced::widget::{Tree, tree::State};
+        let app = App::default();
+        let card = |index| app.cover_button(index, 148., 222.);
+        let mut tree = Tree::new(card(0));
+        // Stand in for a pressed button in the child widget tree.
+        struct Pressed;
+        let pressed = |tree: &Tree| matches!(&tree.children[0].state, State::Some(value) if value.is::<Pressed>());
+        tree.children[0].state = State::new(Pressed);
+        tree.diff(card(0));
+        assert!(pressed(&tree));
+        tree.diff(card(1));
+        assert!(!pressed(&tree));
+
+        let launch = |user, installed| {
+            let action = if installed {
+                Msg::Play(42, user)
+            } else {
+                Msg::Install(42, user)
+            };
+            crate::motion::reveal(space(), 42, installed, &action)
+        };
+        let mut tree = Tree::new(launch(101, true));
+        tree.children[0].state = State::new(Pressed);
+        tree.diff(launch(202, true));
+        assert!(!pressed(&tree));
+        tree.children[0].state = State::new(Pressed);
+        tree.diff(launch(202, false));
+        assert!(!pressed(&tree));
+    }
+
+    #[test]
+    fn cover_actions_use_the_selected_license_and_protect_local_mode() {
+        let mut app = App::default();
+        let mut local = crate::Local::default();
+        for id in [101, 202] {
+            local.info.profiles.push(crate::steam::Profile {
+                id,
+                name: "Player".into(),
+            });
+        }
+        local.info.active = Some(101);
+        app.local = Some(local);
+        let game = &mut app.db.games[0];
+        let id = game.id;
+        game.profiles = &[];
+        game.installed = true;
+        assert!(matches!(app.game_action(0).2, Msg::Select(0)));
+        app.db.games[0].access = vec![
+            (
+                0,
+                crate::licenses::Access {
+                    own: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                1,
+                crate::licenses::Access {
+                    family: 1,
+                    ..Default::default()
+                },
+            ),
+        ];
+        assert!(matches!(app.game_action(0), (_, "Играть", Msg::Play(g, 101)) if g==id));
+        assert!(app.choose_user(0, 202));
+        assert!(matches!(app.game_action(0).2, Msg::Play(g, 202) if g==id));
+        app.db.games[0].kind = 2;
+        assert_eq!(app.game_action(0).1, "Открыть");
+        app.db.games[0].installed = false;
+        assert!(matches!(app.game_action(0), (_, "Установить", Msg::Install(g, 202)) if g==id));
+        app.prefs.hidden.insert(202);
+        assert!(matches!(app.game_action(0).2, Msg::Show(Panel::Pick(0))));
+        app.prefs.local_only = true;
+        assert!(matches!(app.game_action(0).2, Msg::Select(0)));
+    }
+
+    #[test]
+    fn cover_actions_demo_and_downloads_never_dispatch_to_steam() {
+        let mut app = App::default();
+        assert!(matches!(app.game_action(0).2, Msg::Show(Panel::Demo(0))));
+        assert!(matches!(
+            app.game_action(5),
+            (_, "Установить", Msg::Show(Panel::Demo(5)))
+        ));
+        app.downloads.demo();
+        assert!(matches!(app.game_action(5).2, Msg::Show(Panel::Downloads)));
+        assert_eq!(
+            app.download_status(app.db.games[5].id).as_deref(),
+            Some("Загрузка 64%")
+        );
+    }
+
+    #[test]
+    fn compact_grid_follows_available_width() {
+        let app = App::default();
+        let width = app.content_width();
+        assert_eq!(columns(width, CoverSize::Normal), 6);
+        assert_eq!(columns(width, CoverSize::Small), 7);
+        assert_eq!(columns(width, CoverSize::Large), 5);
+        let mut list = App::default();
+        list.prefs.list = true;
+        assert_eq!(list.side(), app.side());
+        list.size.width = 820.;
+        assert_eq!(list.side(), 0.);
+
+        for w in 740..=3000 {
+            let count = columns(w as f32, CoverSize::Normal) as f32;
+            let card = (w as f32 - (count - 1.) * GUTTER) / count;
+            assert!((140.0..=182.0).contains(&card))
+        }
+    }
+    #[test]
+    fn hiding_sidebar_fits_an_extra_column_without_changing_sections() {
+        let mut app = App::default();
+        app.prefs.folded[1] = true;
+        let _ = app.update(Msg::Sidebar(false));
+        assert_eq!(app.side(), 0.);
+        let w = app.content_width();
+        let n = columns(w, CoverSize::Normal);
+        assert_eq!(n, 7);
+        let (gap, _) = app.grid_spacing();
+        let cover_width = (w - gap * (n - 1) as f32) / n as f32;
+        assert!(cover_width <= 157.);
+        let _ = app.update(Msg::Sidebar(true));
+        assert!(app.side() > 0. && app.prefs.folded[1]);
+        app.size.width = 820.;
+        assert!(!app.can_pin());
+        assert!(app.prefs.sidebar);
+        app.size.width = 1280.;
+        assert!(app.can_pin());
+        app.prefs.enabled = [false; 3];
+        assert!(!app.can_pin());
+    }
+    #[test]
+    fn caption_respects_glyph_width_and_utf8() {
+        for typeface in [Typeface::Geist, Typeface::Inter] {
+            let mut app = App::default();
+            app.prefs.typeface = typeface;
+            assert_eq!(
+                app.caption("Old School RuneScape", 160., 13.),
+                "Old School RuneScape"
+            );
+            assert_eq!(app.caption("iiiiiiiiii", 60., 13.), "iiiiiiiiii");
+            assert!(app.caption("WWWWWWWWWW", 60., 13.).ends_with('…'));
+            assert!(
+                app.caption("Очень длинное название игры", 100., 13.)
+                    .ends_with('…')
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use iced::advanced::widget::{Tree, tree::Tag};
+    fn paths(tree: &Tree, tag: Tag) -> Vec<Vec<usize>> {
+        let mut result = vec![];
+        if tree.tag == tag {
+            result.push(vec![]);
+        }
+        for (i, c) in tree.children.iter().enumerate() {
+            for mut path in paths(c, tag) {
+                path.insert(0, i);
+                result.push(path);
+            }
+        }
+        result
+    }
+    #[test]
+    fn overlay_does_not_replace_scrolled_library() {
+        let marker: El = rail(space()).into();
+        let scroll_tag = Tree::new(&marker).tag;
+        for list in [true, false] {
+            let mut app = App::default();
+            app.prefs.list = list;
+            let base = paths(&Tree::new(app.view()), scroll_tag);
+            assert!(base.len() >= 2);
+            for m in [
+                Msg::Menu(1),
+                Msg::Escape,
+                Msg::Show(Panel::Details(4)),
+                Msg::Show(Panel::Options),
+                Msg::Show(Panel::Closed),
+            ] {
+                let _ = app.update(m);
+                let current = paths(&Tree::new(app.view()), scroll_tag);
+                assert!(
+                    base.iter().all(|p| current.contains(p)),
+                    "lost scrollable with menu {:?}, panel {:?}",
+                    app.menu,
+                    app.panel
+                );
+            }
+        }
+    }
+}

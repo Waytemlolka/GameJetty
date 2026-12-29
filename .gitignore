@@ -1,0 +1,26 @@
+/target/
+*.exe
+*.pdb
+.env*
+*.key
+*.pem
+/memory.csv
+
+/memory-*.csv
+/memory.cycles.csv
+
+# Local GameJetty and Steam data never belong in the repository.
+settings.json
+library.json
+steam-*.json
+*.tmp
+*.acf
+*.vdf
+*.log
+*.dmp
+
+# Original prototype art stays local. Only the generated assets/demo ships.
+/assets/*-cover.jpg
+/assets/*-head.jpg
+/assets/*-hero.jpg
+/dist/

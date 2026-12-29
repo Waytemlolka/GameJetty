@@ -1,0 +1,175 @@
+//! Defer to Steam's own close-to-tray behavior. Never hide an arbitrary
+//! foreground window or a sign-in prompt, and never close the Steam process.
+use crate::steam;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{path::Path, ptr::null_mut, thread, time::Duration};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        FindWindowExW, GW_ENABLEDPOPUP, GW_OWNER, GWL_STYLE, GetWindow, GetWindowLongW,
+        GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE, WS_CHILD, WS_DISABLED,
+    },
+};
+
+fn is_helper(root: &Path, image: &Path) -> bool {
+    ["cef.win64", "cef.win32"].iter().any(|arch| {
+        let expected = root
+            .join("bin")
+            .join("cef")
+            .join(arch)
+            .join("steamwebhelper.exe");
+        image.as_os_str().eq_ignore_ascii_case(expected.as_os_str())
+    })
+}
+
+fn eligible(root: &Path, hwnd: HWND) -> bool {
+    let mut pid = 0;
+    // SAFETY: hwnd was returned by FindWindowExW. These queries are read-only,
+    // handles may become invalid, and pid points to a live local variable.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let popup = GetWindow(hwnd, GW_ENABLEDPOPUP);
+        if style == 0
+            || style & (WS_DISABLED | WS_CHILD) != 0
+            || IsWindowVisible(hwnd) == 0
+            || !GetWindow(hwnd, GW_OWNER).is_null()
+            || (!popup.is_null() && popup != hwnd && IsWindowVisible(popup) != 0)
+            || GetWindowThreadProcessId(hwnd, &mut pid) == 0
+        {
+            return false;
+        }
+    }
+    steam::process_path(pid).is_some_and(|image| is_helper(root, &image))
+}
+
+fn main_window(root: &Path) -> Option<HWND> {
+    let class = windows_sys::w!("SDL_app");
+    let title = windows_sys::w!("Steam");
+    let mut after = null_mut();
+    let mut found = None;
+    // Only top-level windows with both the main class and the exact Steam
+    // caption. If two windows match or the window list is unstable, skip it.
+    for _ in 0..16 {
+        // SAFETY: both UTF-16 literals are static and zero terminated.
+        after = unsafe { FindWindowExW(null_mut(), after, class, title) };
+        if after.is_null() {
+            return found;
+        }
+        if eligible(root, after) && found.replace(after).is_some() {
+            return None;
+        }
+    }
+    None
+}
+
+fn post_close(root: &Path, user: u64) -> bool {
+    if let Some(hwnd) = main_window(root)
+        && super::current(root) == Ok(Some(user))
+        && eligible(root, hwnd)
+    {
+        // SAFETY: target is the verified client window. WM_CLOSE carries no
+        // pointers. Steam can decline the request or hide itself in the tray.
+        return unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 };
+    }
+    false
+}
+
+pub(super) fn minimize(root: &Path, user: u64) {
+    post_close(root, user);
+}
+
+// Steam may show its main window shortly after accepting a command. Stop
+// permanently on a successful post, sign-out or a different active account.
+fn wait_for_window(
+    same_session: impl Fn() -> bool,
+    mut post: impl FnMut() -> bool,
+    mut sleep: impl FnMut(Duration),
+) {
+    for delay in [0, 150, 300, 450, 600] {
+        if delay != 0 {
+            sleep(Duration::from_millis(delay));
+        }
+        if !same_session() || post() {
+            break;
+        }
+    }
+}
+
+// Explicitly opening Steam downloads always supersedes any queued hide.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn cancel() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(super) fn after_action(user: u64) -> impl Future<Output = ()> {
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    async move {
+        if let Ok(root) = super::client_root() {
+            wait_for_window(
+                || {
+                    GENERATION.load(Ordering::Relaxed) == generation
+                        && super::current(&root) == Ok(Some(user))
+                },
+                || post_close(&root, user),
+                thread::sleep,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn late_window_is_closed_once_and_never_polled_after_success() {
+        let mut attempts = 0;
+        wait_for_window(
+            || true,
+            || {
+                attempts += 1;
+                attempts == 3
+            },
+            |_| {},
+        );
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn a_changed_account_stops_the_retry_before_posting() {
+        let active = std::cell::Cell::new(true);
+        let mut attempts = 0;
+        wait_for_window(
+            || active.get(),
+            || {
+                attempts += 1;
+                false
+            },
+            |_| active.set(false),
+        );
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn no_main_window_has_a_short_deadline() {
+        let mut elapsed = Duration::ZERO;
+        wait_for_window(|| true, || false, |delay| elapsed += delay);
+        assert_eq!(elapsed, Duration::from_millis(1500));
+    }
+    #[test]
+    fn only_a_web_helper_in_the_active_steam_installation_can_receive_close() {
+        let root = Path::new(r"c:\program files (x86)\steam");
+        assert!(is_helper(
+            root,
+            Path::new(r"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe")
+        ));
+        for other in [
+            r"C:\Steam\bin\cef\cef.win64\steamwebhelper.exe",
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            r"C:\Program Files (x86)\Steam\steamapps\common\steamwebhelper.exe",
+            r"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe.bak",
+        ] {
+            assert!(!is_helper(root, Path::new(other)));
+        }
+    }
+}
