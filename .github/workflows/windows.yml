@@ -18,7 +18,8 @@ jobs:
     timeout-minutes: 55
     env:
       RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-gnu
-      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      # Exercise the MinGW fallback for Unicode paths and spaces.
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target\Сборка Windows
       CARGO_TERM_COLOR: always
     defaults:
       run:

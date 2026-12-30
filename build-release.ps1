@@ -3,7 +3,9 @@ param([switch]$Offline)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 $prior = $env:CARGO_ENCODED_RUSTFLAGS
+$priorBuildDir = $env:CARGO_BUILD_BUILD_DIR
 try {
+    & ./tools/build-dir.ps1
     $flags = @()
     if ($prior) { $flags += $prior.Split([char]31) }
     elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) }
@@ -29,5 +31,6 @@ try {
     & ./check-binary.ps1 -File (Join-Path $target 'release/GameJetty.exe')
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $prior
+    $env:CARGO_BUILD_BUILD_DIR = $priorBuildDir
     Pop-Location
 }

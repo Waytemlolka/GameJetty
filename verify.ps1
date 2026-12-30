@@ -2,7 +2,9 @@
 param([switch]$LocalSteam,[switch]$NoWindow,[int]$MotionRuns=1)
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
+$priorBuildDir=$env:CARGO_BUILD_BUILD_DIR
 try{
+    & ./tools/build-dir.ps1
     function Invoke-GameJettyCargo {
         & cargo @args
         if($LASTEXITCODE -ne 0){throw "cargo $args failed"}
@@ -18,4 +20,7 @@ try{
         & ./measure.ps1 -File (Join-Path $dir "release/GameJetty.exe") -Games 300 -CheckTray
         & ./check-motion.ps1 -File (Join-Path $dir "release/GameJetty.exe") -Runs $MotionRuns -MinFrames 30
     }
-}finally{Pop-Location}
+}finally{
+    $env:CARGO_BUILD_BUILD_DIR=$priorBuildDir
+    Pop-Location
+}

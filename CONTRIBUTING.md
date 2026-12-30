@@ -19,6 +19,10 @@ cargo fetch --locked
 
 Use stable filenames for release metadata. The Cargo package version, Cargo.lock, both READMEs and the numeric and display versions in `app.rc` should agree. `build-release.ps1` remaps build paths and checks the resulting binary. To keep build products outside the checkout set `CARGO_TARGET_DIR` before building.
 
+If the build path contains non-ASCII characters, the two PowerShell build and verification scripts use [Cargo’s intermediate build directory](https://doc.rust-lang.org/cargo/reference/config.html#buildbuild-dir) to work around path handling in some versions of MinGW. The scripts keep the final EXE in your chosen target directory. The cache uses a separate folder for each workspace under `GameJettyBuild` in the first suitable location among `LOCALAPPDATA`, `CARGO_HOME` and `TEMP`. For direct Cargo commands, or if all those paths contain non-ASCII characters, set `CARGO_BUILD_BUILD_DIR` to a short, writable ASCII path dedicated to this checkout before building. The scripts respect an explicit value.
+
+Если в пути есть кириллица, `verify.ps1` и `build-release.ps1` сами выбирают отдельную папку для промежуточных файлов MinGW. Готовый EXE остаётся в выбранной папке сборки. Если нет подходящего пути или вы запускаете Cargo напрямую, задайте для `CARGO_BUILD_BUILD_DIR` короткий путь без кириллицы и других символов за пределами ASCII. Для каждого проекта используйте отдельную папку.
+
 The default release channel comes from `package.repository` in Cargo.toml. Forks can override it at build time with `GAMEJETTY_REPOSITORY=owner/repo`. An invalid override such as `disabled` disables requests. In the app, automatic checks require explicit opt-in. The GitHub API response supplies only a stable version number. GameJetty never installs a release automatically.
 
 ## Test a change
