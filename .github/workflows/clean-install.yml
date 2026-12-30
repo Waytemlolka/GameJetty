@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        route: [direct, assistant]
+        route: [direct, assistant, portable]
     runs-on: windows-2025
     timeout-minutes: 7
     # GitHub requires push access to list drafts. Expose the token only to
@@ -19,11 +19,12 @@ jobs:
       contents: write
     env:
       ROUTE: ${{ matrix.route }}
+      PORTABLE_SHA256: 'e0d73fc452ba8142493d96fb88d1e43f426b3c98554652f184c9ab6b239494e4'
       SETUP_SHA256: 'E11BAE9D1ACAD77A640957B90D0A5DB3F2C63A6E5FB1636A00B6045FDE95BC57'
       HELPER_SHA256: 'A72618E04B59A1DB9C90B6121D11D418AEAFE18092693A2D0918ECC2CA14985E'
       EXE_SHA256: '1AA878AE5DD9D2DEDC8828EC050796363CF6078CD39D7AB69BCDC1D3F39E301E'
     steps:
-      - name: Fetch the exact draft installer
+      - name: Fetch the pinned draft files
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,6 +34,9 @@ jobs:
           if (Get-ChildItem -Force) { throw 'Expected an empty workspace' }
           $api = 'https://api.github.com/repos/Waytemlolka/GameJetty/releases'
           $files = @{ 'GameJetty-v1.0.2-Setup.exe' = $env:SETUP_SHA256 }
+          if ($env:ROUTE -eq 'portable') {
+              $files = @{ 'GameJetty-v1.0.2-portable.zip' = $env:PORTABLE_SHA256 }
+          }
           if ($env:ROUTE -eq 'assistant') {
               $files['GameJetty-v1.0.2-Setup-Check.exe'] = $env:HELPER_SHA256
           }
@@ -58,7 +62,41 @@ jobs:
               "PASS | Downloaded and verified $name"
           }
 
+      - name: Test standalone portable launch in a Unicode path
+        if: matrix.route == 'portable'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GH_TOKEN -or $env:GITHUB_TOKEN) { throw 'Unexpected token in the portable step' }
+          $archive = Join-Path $PWD 'GameJetty-v1.0.2-portable.zip'
+          if (@(Get-ChildItem -Force).Count -ne 1 -or (Get-FileHash -LiteralPath $archive).Hash -ne $env:PORTABLE_SHA256) {
+              throw 'Expected only the verified portable zip'
+          }
+          if ((Test-Path "$env:LOCALAPPDATA\GameJetty") -or (Test-Path "$env:LOCALAPPDATA\Programs\GameJetty") -or
+              (Get-Process -Name GameJetty -ErrorAction SilentlyContinue)) { throw 'Expected a fresh system' }
+          $dir = Join-Path $PWD 'Игры GameJetty'
+          Expand-Archive -LiteralPath $archive -DestinationPath $dir
+          $exe = Join-Path $dir 'GameJetty.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $env:EXE_SHA256) { throw 'Unexpected executable' }
+          $start = [Diagnostics.ProcessStartInfo]::new($exe)
+          $start.WorkingDirectory = $dir
+          $start.UseShellExecute = $false
+          $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+          $app = [Diagnostics.Process]::Start($start)
+          $limit = [datetime]::UtcNow.AddSeconds(45)
+          do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw 'Portable closed before first window' }
+          } while ($app.MainWindowTitle -ne 'GameJetty' -and [datetime]::UtcNow -lt $limit)
+          Start-Sleep -Seconds 3
+          $app.Refresh()
+          if ($app.HasExited -or !$app.Responding -or $app.MainWindowTitle -ne 'GameJetty') { throw 'No responsive portable window' }
+          if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Portable exit failed' }
+          'PASS | Portable only, no installation or previous data, Unicode path, responsive first window, clean exit'
+
       - name: Verify the wizard, default first launch and software renderer
+        if: matrix.route != 'portable'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
