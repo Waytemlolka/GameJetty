@@ -10,15 +10,15 @@
 
 ## Get started
 
-GameJetty v0.9.20 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
+GameJetty v1.0.0 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
 
-1. Choose `GameJetty-v0.9.20-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v0.9.20-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
+1. Choose `GameJetty-v1.0.0-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v1.0.0-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
 2. Sign in **in Steam**. In the first-run tour or **GameJetty → Accounts**, choose **Import games**. Repeat once for each account with that account signed in. Import can include games you haven't installed.
 3. Pick a game in **All games**. Use the menu under its cover to select an account, then click **Play**. Confirm if Steam needs to restart on another account. Complete any sign-in or Steam Guard prompt in Steam.
 4. Bought a game or changed family membership? Choose **Accounts → Refresh games** on the active account. **F5** rereads the local library and saved reports. It does not request new licenses.
 
 ```powershell
-Get-FileHash .\GameJetty-v0.9.20-Setup.exe -Algorithm SHA256
+Get-FileHash .\GameJetty-v1.0.0-Setup.exe -Algorithm SHA256
 ```
 
 ### Which copy should I play?
@@ -42,7 +42,7 @@ Steam decides whether a license is still valid and a shared copy is free. Cached
 | Change theme and motion | **Appearance** has dark gray and OLED black, Geist and Inter, optional avatars and motion settings. |
 | Add a local game | **GameJetty → Add a non-Steam game**. Select a trusted local EXE. Launch requires confirmation. Removing the shortcut leaves the file intact. |
 | Back up favorites and collections | **Settings → Data**. Preview before merging a `.gjbackup`. Manually added titles need their EXE selected again on another PC. |
-| Repeat the guide | **Help** or `GameJetty.exe --welcome` after exiting the app. |
+| Repeat the guide | **Help** or **Settings → About → Take the tour**. You can also exit the app and run `GameJetty.exe --welcome`. |
 
 ### Downloads and the system tray
 
@@ -52,7 +52,9 @@ Steam decides whether a license is still valid and a shared copy is free. Cached
 
 The minus button minimizes to the taskbar. By default **×** hides GameJetty in the tray. Right-click its tray icon for recent games, favorites, account switching or Steam. **Alt+F4** exits GameJetty and leaves Steam running. Windows sign-in startup is optional and can start in the tray.
 
-Under **Settings → Steam → Hide Steam to tray**, choose which events hide Steam's main window. The options cover opening GameJetty, Windows sign-in, switching accounts, launching or exiting a game, installing, uninstalling and refreshing licenses. Sign-in dialogs stay visible. A manually opened Steam window stays visible until the next selected event.
+Under **Settings → Steam → Hide Steam to tray**, choose which events hide Steam's main window. The options cover opening GameJetty, Windows sign-in, switching accounts, launching or exiting a game, installing, uninstalling and refreshing licenses. Only the main Steam window is targeted. Sign-in and confirmation dialogs stay visible.
+
+Opening GameJetty normally checks the Steam window once. At Windows sign-in, GameJetty may wait up to 15 seconds for an active account and another 1.5 seconds for its window. Opening Steam manually during this brief interval can also send it to the tray. Choose **Open Steam** in the GameJetty tray menu to cancel the wait. Once Steam is hidden you can reopen it immediately.
 
 ### Default shortcuts
 

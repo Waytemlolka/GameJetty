@@ -106,6 +106,39 @@ pub(super) fn cancel() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
+fn startup_window(
+    login: bool,
+    same: impl Fn() -> bool,
+    current: impl Fn() -> super::Result<Option<u64>>,
+    mut post: impl FnMut(u64) -> bool,
+    mut wait: impl FnMut(Duration),
+) {
+    for tick in 0..=30 {
+        if tick > 0 {
+            wait(Duration::from_millis(500));
+        }
+        if !same() {
+            return;
+        }
+        match current() {
+            Ok(Some(user)) => {
+                if login {
+                    wait_for_window(
+                        || same() && current() == Ok(Some(user)),
+                        || post(user),
+                        wait,
+                    );
+                } else if same() {
+                    post(user);
+                }
+                return;
+            }
+            Ok(None) if login => continue,
+            _ => return,
+        }
+    }
+}
+
 /// At normal startup inspect the client once. At Windows sign-in the two
 /// startup apps can arrive out of order. Give a concurrent Steam login one
 /// bounded opportunity, then leave future manual opens alone.
@@ -115,42 +148,23 @@ pub(super) fn at_start(login: bool) -> impl Future<Output = ()> {
         let Ok(root) = super::client_root() else {
             return;
         };
-        let same = || GENERATION.load(Ordering::Relaxed) == generation;
-        if !same() {
-            return;
+        let hide = move || {
+            startup_window(
+                login,
+                || GENERATION.load(Ordering::Relaxed) == generation,
+                || super::current(&root),
+                |user| post_close(&root, user),
+                thread::sleep,
+            )
+        };
+        if login {
+            // Keep the bounded Steam startup wait off the UI executor.
+            let _ = thread::Builder::new()
+                .name("gj-session-start".into())
+                .spawn(hide);
+        } else {
+            hide();
         }
-        if let Ok(Some(user)) = super::current(&root) {
-            if same() {
-                post_close(&root, user);
-            }
-            return;
-        }
-        if !login {
-            return;
-        }
-        // No long sleep on the UI executor. A manual launch later is not a
-        // new startup event, and a queue cancellation invalidates this worker.
-        let _ = thread::Builder::new()
-            .name("gj-session-start".into())
-            .spawn(move || {
-                for _ in 0..30 {
-                    thread::sleep(Duration::from_millis(500));
-                    if GENERATION.load(Ordering::Relaxed) != generation {
-                        return;
-                    }
-                    if let Ok(Some(user)) = super::current(&root) {
-                        wait_for_window(
-                            || {
-                                GENERATION.load(Ordering::Relaxed) == generation
-                                    && super::current(&root) == Ok(Some(user))
-                            },
-                            || post_close(&root, user),
-                            thread::sleep,
-                        );
-                        return;
-                    }
-                }
-            });
     }
 }
 pub(super) fn after_action(user: u64) -> impl Future<Output = ()> {
@@ -172,6 +186,87 @@ pub(super) fn after_action(user: u64) -> impl Future<Output = ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_login_handles_a_ready_user_before_the_first_window() {
+        for ready_at in [0, 2] {
+            let time = std::cell::Cell::new(Duration::ZERO);
+            let mut attempts = 0;
+            let tick = || time.get() >= Duration::from_secs(ready_at);
+            startup_window(
+                true,
+                || true,
+                || Ok(tick().then_some(101)),
+                |user| {
+                    assert_eq!(user, 101);
+                    attempts += 1;
+                    attempts == 3
+                },
+                |delay| time.set(time.get() + delay),
+            );
+            assert_eq!(attempts, 3);
+            assert_eq!(
+                time.get(),
+                Duration::from_secs(ready_at) + Duration::from_millis(450)
+            );
+        }
+    }
+
+    #[test]
+    fn normal_startup_checks_once_and_login_stops_on_manual_open_or_session_change() {
+        for active in [Some(1), None] {
+            let mut posts = 0;
+            startup_window(
+                false,
+                || true,
+                || Ok(active),
+                |_| {
+                    posts += 1;
+                    false
+                },
+                |_| panic!("manual startup must not wait"),
+            );
+            assert_eq!(posts, usize::from(active.is_some()));
+        }
+        let cancelled = std::cell::Cell::new(false);
+        startup_window(
+            true,
+            || !cancelled.get(),
+            || Ok(None),
+            |_| panic!("cancelled"),
+            |_| assert!(!cancelled.replace(true)),
+        );
+        let user = std::cell::Cell::new(1);
+        let mut posts = 0;
+        startup_window(
+            true,
+            || true,
+            || Ok(Some(user.get())),
+            |id| {
+                assert_eq!(id, 1);
+                posts += 1;
+                false
+            },
+            |_| user.set(2),
+        );
+        assert_eq!(posts, 1);
+        let mut total = Duration::ZERO;
+        startup_window(
+            true,
+            || true,
+            || Ok(None),
+            |_| panic!("signed out"),
+            |delay| total += delay,
+        );
+        assert_eq!(total, Duration::from_secs(15));
+        startup_window(
+            true,
+            || true,
+            || Err("unexpected client"),
+            |_| panic!("different client"),
+            |_| panic!("stop on path mismatch"),
+        );
+    }
+
     #[test]
     fn late_window_is_closed_once_and_never_polled_after_success() {
         let mut attempts = 0;

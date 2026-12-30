@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "gamejetty"
-version = "0.9.20"
+version = "1.0.0"
 dependencies = [
  "iced",
  "image",

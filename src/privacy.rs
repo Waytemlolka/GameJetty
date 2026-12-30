@@ -2,6 +2,7 @@
 use super::{
     App, Filter, Msg, Panel, friend_code,
     licenses::Report,
+    settings::Home,
     storage::{self, Scope},
 };
 use iced::{Task, widget::operation};
@@ -40,6 +41,12 @@ impl App {
         let Some(local) = &self.local else {
             return BTreeSet::new();
         };
+        let pages = [&self.prefs.home, &self.prefs.last_page]
+            .into_iter()
+            .filter_map(|page| match page {
+                Home::Account(id) => Some(id),
+                _ => None,
+            });
         local
             .info
             .reports
@@ -49,6 +56,7 @@ impl App {
             .chain(self.prefs.aliases.keys())
             .chain(&self.prefs.hidden)
             .chain(self.prefs.preferred.values())
+            .chain(pages)
             .copied()
             .filter(|&id| friend_code(id).is_some())
             .collect()
@@ -133,6 +141,9 @@ impl App {
     pub(crate) fn clear_profile(&mut self, id: u64) {
         let Some(local) = &mut self.local else { return };
         self.prefs.forget(id);
+        if self.one_choice.is_some_and(|(_, user)| user == id) {
+            self.one_choice = None;
+        }
         self.changes.forget(id);
         local.info.reports.remove(&id);
         local.info.archives.remove(&id);

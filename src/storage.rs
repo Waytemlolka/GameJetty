@@ -435,6 +435,36 @@ mod tests {
         }
     }
     #[test]
+    fn forget_clears_a_profile_used_only_by_navigation() {
+        use crate::{App, Panel, settings::Home};
+        let f = Fixture::new();
+        let file = f.path("settings.json");
+        for (home, last_page) in [
+            (Home::Account(A), Home::All),
+            (Home::Last, Home::Account(A)),
+        ] {
+            let mut prefs = Settings::load(&file).unwrap();
+            prefs.home = home;
+            prefs.last_page = last_page;
+            prefs.preferred.insert(42, B);
+            prefs.save(&file).unwrap();
+            let mut app = App::local_at(Some(file.clone()));
+            app.one_choice = Some((570, A));
+            app.panel = Panel::Erase(Scope::Profile(A));
+            assert!(app.may_erase(Scope::Profile(A)));
+            f.erase(Scope::Profile(A)).unwrap();
+            app.clear_profile(A);
+            assert_eq!(app.one_choice, None);
+            assert_eq!(app.saved_users(), [B].into());
+            let next = App::local_at(Some(file.clone()));
+            assert_eq!(next.saved_users(), [B].into());
+            assert_ne!(next.prefs.home, Home::Account(A));
+            assert_ne!(next.prefs.last_page, Home::Account(A));
+            assert_eq!(next.prefs.preferred[&42], B);
+        }
+    }
+
+    #[test]
     fn protected_ancestor_blocks_reads_writes_and_directory_creation() {
         let f = Fixture::new();
         let data = f.path("settings.json");
