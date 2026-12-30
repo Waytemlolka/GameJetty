@@ -1,19 +1,34 @@
-# GameJetty
+<!-- web-only -->
 
-**One library for your Steam accounts on Windows.** Find a game once, see which accounts have a copy or Steam Families access, and choose where to play. GameJetty runs locally and uses your existing Steam client for sign-in and game management.
+![GameJetty — Multiple Steam accounts. One library.](docs/images/banner-en.png)
 
-[Русский](README.ru.md) · [Downloads](https://github.com/Waytemlolka/GameJetty/releases) · [Privacy](PRIVACY.md) · [Build and test](CONTRIBUTING.md)
+<p align="center">
+  <a href="https://github.com/Waytemlolka/GameJetty/releases"><img src="docs/images/download-en.png" alt="Download for Windows" height="40"></a>
+  &nbsp;&nbsp;
+  <img src="docs/images/badges-en.png" alt="v1.0.0 · Windows x64 · MIT · Downloads 0" height="30">
+</p>
 
-![GameJetty in OLED mode with sample covers, accounts, collections and the quick launch banner](docs/images/library-en.png)
+<!-- /web-only -->
+**GameJetty** brings every Steam account you use on Windows into one library. Search once to see who owns a game, who can play it through Steam Families and which copy is installed. Pick an account right under the cover.
 
-*The [gallery](https://github.com/Waytemlolka/GameJetty#gamejetty) uses fictional accounts and original demo artwork. Try it with `GameJetty.exe --demo`.*
+[Русский](README.ru.md) · [Windows builds](https://github.com/Waytemlolka/GameJetty/releases) · [Privacy](PRIVACY.md) · [Build from source](CONTRIBUTING.md) · [MIT](LICENSE)
+
+![GameJetty in OLED black with 24 demo titles and four profiles](docs/images/library-en.png)
+
+**No extra account, passwords or telemetry.** Sign in through Steam. Your library stays on your PC. Try `GameJetty.exe --demo` to explore the sample library shown here without reading Steam.
+
+## Pick a launch account
+
+Open the account menu next to **Play**. In this demo, North and Echo can both play Northfall. Selecting Echo changes the launch choice for this game. With a real library, hitting Play asks for confirmation if Steam needs to switch accounts.
+
+![Choosing Echo instead of North for Northfall in the demo library](docs/images/accounts.gif)
 
 ## Get started
 
 GameJetty v1.0.0 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
 
 1. Choose `GameJetty-v1.0.0-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v1.0.0-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
-2. Sign in **in Steam**. In the first-run tour or **GameJetty → Accounts**, choose **Import games**. Repeat once for each account with that account signed in. Import can include games you haven't installed.
+2. **Sign in to Steam**. In the first-run tour or **GameJetty → Accounts**, choose **Import games**. Repeat once for each account with that account signed in. Import can include games you haven't installed.
 3. Pick a game in **All games**. Use the menu under its cover to select an account, then click **Play**. Confirm if Steam needs to restart on another account. Complete any sign-in or Steam Guard prompt in Steam.
 4. Bought a game or changed family membership? Choose **Accounts → Refresh games** on the active account. **F5** rereads the local library and saved reports. It does not request new licenses.
 
@@ -21,7 +36,7 @@ GameJetty v1.0.0 targets 64-bit Windows 10 and 11. Use the desktop Steam client 
 Get-FileHash .\GameJetty-v1.0.0-Setup.exe -Algorithm SHA256
 ```
 
-### Which copy should I play?
+## Filter a single account
 
 Each Steam AppID has one card. Open an account on the left to see only the games that account could access at the last import. Select **Filters** and combine family access with **Not installed**. Switch accounts in the sidebar and the first account's filters will stay where you left them for the session. Opening a sidebar section leaves your Steam login unchanged.
 
@@ -78,4 +93,22 @@ GameJetty stores settings, license snapshots, shortcuts and artwork under `%LOCA
 
 See [data handling](PRIVACY.md), [security and known caveats](SECURITY.md), [performance tests](PERF.md) and [contributing](CONTRIBUTING.md). Please keep real Steam logs, IDs, folders and profile screenshots out of public issues.
 
-GameJetty is an independent project by [Waytemlolka](https://github.com/Waytemlolka). Valve does not sponsor or endorse it. [Third-party notices](THIRD-PARTY-NOTICES.txt) cover bundled dependencies. Geist and Inter use the SIL Open Font License 1.1.
+## Frequently asked questions
+
+**Do I need Steam running?** You can browse saved libraries and edit collections while Steam is closed. GameJetty starts Steam when an action needs it. Steam handles sign-in, Steam Guard and access to games.
+
+**Why does Windows warn me about the installer?** The installer and the app are unsigned. Only download from this repository. Compare the SHA-256 hash with the matching release's checksum file before running it. A matching hash checks the file contents. It does not verify the publisher's identity.
+
+**Can I keep my settings when I switch editions?** The installer and portable build share one folder under your Windows profile. Quit the old copy from the tray first. Use **Settings → Data** to export favorites and collections separately.
+
+## Feedback and plans
+
+Use **Help → Report a bug** or **Suggest a feature** to open a GitHub form. You can also visit the [project](https://github.com/Waytemlolka/GameJetty) and [release history](https://github.com/Waytemlolka/GameJetty/releases) from Help. Opening a form sends no automatic report. Only include demo data. For security concerns, read [SECURITY.md](SECURITY.md) first.
+
+[Report a bug](https://github.com/Waytemlolka/GameJetty/issues/new?template=bug.md) · [Suggest a feature](https://github.com/Waytemlolka/GameJetty/issues/new?template=feature.md)
+
+The first priority after v1.0.0 is fixing issues reported by players. An optional in-app updater is planned for a later version. Today GameJetty checks for updates and you choose when to download and install them.
+
+## License
+
+GameJetty is free under the [MIT license](LICENSE). Copyright © 2026 [Waytemlolka](https://github.com/Waytemlolka). Valve does not sponsor or endorse GameJetty. See [third-party notices](THIRD-PARTY-NOTICES.txt) for bundled components. Geist and Inter use the SIL Open Font License 1.1.
