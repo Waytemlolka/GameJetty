@@ -31,6 +31,7 @@ const STEAM_ON: u32 = WM_APP + 15;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Restore,
+    ReleaseWindow(usize),
     Recent,
     Favorites,
     Accounts,
@@ -41,6 +42,13 @@ pub enum Event {
     Steam,
     Exit,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Placement {
+    Unavailable,
+    Ready,
+    Timed,
+}
+
 pub enum Instance {
     Primary(Bridge, UnboundedReceiver<Event>),
     Activated,
@@ -65,25 +73,34 @@ impl Bridge {
         }
     }
     pub fn place(&self) -> bool {
+        self.park(0) == Placement::Ready
+    }
+    // A non-zero ticket keeps the renderer reusable for a quick restore.
+    pub fn park(&self, ticket: usize) -> Placement {
         let mut result = 0;
         // SAFETY: the receiver is our own window. No pointers cross the message boundary.
-        unsafe {
+        let delivered = unsafe {
             SendMessageTimeoutW(
                 self.hwnd as HWND,
                 PLACE,
-                0,
+                ticket,
                 0,
                 SMTO_ABORTIFHUNG | SMTO_BLOCK,
                 1800,
                 &mut result,
             ) != 0
-                && result == 1
+        };
+        match (delivered, result) {
+            (true, 1) => Placement::Ready,
+            (true, 2) => Placement::Timed,
+            _ => Placement::Unavailable,
         }
     }
-    pub fn remove(&self) {
-        // SAFETY: only the pump owns the icon.
+    pub fn remove(&self, ticket: usize) {
+        // SAFETY: only the pump owns the icon. A queued remove must not
+        // remove an icon belonging to a later request to park.
         unsafe {
-            PostMessageW(self.hwnd as HWND, REMOVE, 0, 0);
+            PostMessageW(self.hwnd as HWND, REMOVE, ticket, 0);
         }
     }
 }
@@ -116,6 +133,7 @@ thread_local! {
     static OUTPUT:OnceCell<UnboundedSender<Event>>=const{OnceCell::new()};
     static ALLOW_STEAM:Cell<bool>=const{Cell::new(false)};
     static VISIBLE:Cell<bool>=const{Cell::new(false)};
+    static TICKET:Cell<usize>=const{Cell::new(0)};
     static TASKBAR:Cell<u32>=const{Cell::new(0)};
 }
 
@@ -305,7 +323,15 @@ fn place(hwnd: HWND) -> bool {
     VISIBLE.set(true);
     true
 }
+fn stop_timer(hwnd: HWND) {
+    let timer = TICKET.get();
+    if timer != 0 {
+        // SAFETY: the tray thread owns this HWND and the timer.
+        unsafe { KillTimer(hwnd, timer) };
+    }
+}
 fn remove(hwnd: HWND) {
+    stop_timer(hwnd);
     if VISIBLE.replace(false) {
         // SAFETY: remove only the icon owned by this hidden window.
         unsafe {
@@ -503,8 +529,24 @@ fn menu(hwnd: HWND, wp: WPARAM) {
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         STEAM_ON => ALLOW_STEAM.set(wp != 0),
-        PLACE => return isize::from(place(hwnd)),
-        REMOVE => remove(hwnd),
+        PLACE => {
+            stop_timer(hwnd);
+            TICKET.set(wp);
+            if !place(hwnd) {
+                return 0;
+            }
+            // SAFETY: the private tray window receives WM_TIMER on this pump.
+            // No callbacks, extra threads or periodic work once the window is gone.
+            if wp != 0 && unsafe { SetTimer(hwnd, wp, 4000, None) } != 0 {
+                return 2;
+            }
+            return 1;
+        }
+        WM_TIMER if wp != 0 && wp == TICKET.get() => {
+            stop_timer(hwnd);
+            send(Event::ReleaseWindow(wp));
+        }
+        REMOVE if wp == TICKET.get() => remove(hwnd),
         WAKE => send(Event::Restore),
         EVENT if VISIBLE.get() && (lp as u32 >> 16) == 1 => match lp as u32 & 0xffff {
             NIN_SELECT | NIN_KEYSELECT => send(Event::Restore),
@@ -696,7 +738,16 @@ mod tests {
         assert!(matches!(connect(), Instance::Activated));
         for _ in 0..50 {
             if events.try_recv().ok() == Some(Event::Restore) {
-                bridge.remove();
+                assert_eq!(bridge.park(73), Placement::Timed);
+                bridge.remove(72);
+                // SAFETY: test only our tray HWND. An earlier ticket cannot expire this one.
+                unsafe {
+                    SendMessageW(bridge.hwnd as HWND, WM_TIMER, 72, 0);
+                    SendMessageW(bridge.hwnd as HWND, WM_TIMER, 73, 0);
+                }
+                assert_eq!(events.try_recv().ok(), Some(Event::ReleaseWindow(73)));
+                expect_icon(&bridge, true);
+                bridge.remove(73);
                 expect_icon(&bridge, false);
                 notify(1, NIN_SELECT);
                 assert!(events.try_recv().is_err());

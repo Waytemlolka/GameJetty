@@ -779,6 +779,9 @@ impl App {
                 self.motion.anchor = *y;
                 return Task::none();
             }
+            Msg::Notification(event @ notification::Event::ReleaseWindow(_)) => {
+                return self.native_event(*event);
+            }
             Msg::GameEnded(watch, hide) => return self.exit_observed(*watch, *hide),
             Msg::Transfers(m, launch) => return self.update_downloads(m, *launch),
             Msg::OpenedDownloads(result) => {

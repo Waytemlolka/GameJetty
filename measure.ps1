@@ -5,7 +5,8 @@ param(
     [ValidateSet(0,300,1000)][int]$Games=0,[switch]$WindowOnly,
     [ValidateRange(1,600)][int]$Warmup=30,[ValidateRange(2,600)][int]$Samples=60,
     [ValidateRange(250,30000)][int]$SettleMs=6000,[switch]$CheckTray,
-    [ValidateRange(0,2147483647)][int]$ObserveId=0
+    [ValidateRange(0,2147483647)][int]$ObserveId=0,
+    [ValidateRange(1,100)][int]$CycleCount=10
 )
 $ErrorActionPreference="Stop"
 Add-Type @"
@@ -60,9 +61,9 @@ function Invoke-JettyTransition([string]$Command,[string]$Expected) {
     $oldWindow=[IntPtr]$script:JettyWindow
     if($Command){Write-Verbose "Requesting $Command";$p.StandardInput.WriteLine($Command);$p.StandardInput.Flush()}
     $response=$p.StandardOutput.ReadLineAsync()
-    if(!$response.Wait(15000) -or $response.Result -ne $Expected){
-        throw "Unexpected state after '$Command', expected $Expected"
-    }
+    if(!$response.Wait(15000)){throw "No response within 15 s after '$Command' while waiting for $Expected"}
+    if($response.Result -eq 'tray-unavailable'){throw 'Windows could not create the tray icon'}
+    if($response.Result -ne $Expected){throw "Unexpected state after '$Command', expected $Expected"}
     do {
         $p.Refresh()
         if($p.HasExited){throw "Unexpected exit in $Expected"}
@@ -76,7 +77,7 @@ function Invoke-JettyTransition([string]$Command,[string]$Expected) {
         if($Expected -eq "minimized" -and [JettyMetrics]::IsIconic($oldWindow) -and [JettyMetrics]::IsWindowVisible($oldWindow)){
             return $watch.ElapsedMilliseconds
         }
-        if($Expected -eq "parked" -and !$seen -and ![JettyMetrics]::IsWindow($oldWindow)){return $watch.ElapsedMilliseconds}
+        if($Expected -eq "parked" -and !$seen -and ![JettyMetrics]::IsWindowVisible($oldWindow)){return $watch.ElapsedMilliseconds}
         Start-Sleep -Milliseconds 25
     }while($watch.ElapsedMilliseconds -lt 16000)
     throw "GameJetty did not reach $Expected after $Command"
@@ -122,12 +123,23 @@ try {
     if($CheckTray){
         [void](Invoke-JettyTransition minimize minimized)
         [void](Invoke-JettyTransition restore visible)
-        [void](Invoke-JettyTransition tray parked)
-        [void](Invoke-JettyTransition restore visible)
+        $first=$script:JettyWindow
+        foreach($round in 1..3){
+            [void](Invoke-JettyTransition tray parked)
+            if(![JettyMetrics]::IsWindow($first)){throw 'Quick restore lost the graphics window'}
+            [void](Invoke-JettyTransition restore visible)
+            if($first -ne $script:JettyWindow){throw 'Quick restore created another graphics window'}
+        }
         [void](Invoke-JettyTransition game minimized)
         [void](Invoke-JettyTransition restore visible)
         [void](Invoke-JettyTransition tray parked)
-        Start-Sleep -Milliseconds 400
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        while([JettyMetrics]::IsWindow($first) -and $timer.ElapsedMilliseconds -lt 10000){
+            Start-Sleep -Milliseconds 80
+        }
+        if([JettyMetrics]::IsWindow($first)){throw 'The idle tray kept the graphics window'}
+        [void](Invoke-JettyTransition restore visible)
+        [void](Invoke-JettyTransition tray parked)
         $trayChecked=$true
         return
     }
@@ -150,14 +162,23 @@ try {
             [void](Invoke-JettyTransition restore visible)
             Start-Sleep -Milliseconds $SettleMs
         }
-        $cycles=foreach($index in 1..10){
+        $cycles=foreach($index in 1..$CycleCount){
+            $original=$script:JettyWindow
             $hide=Invoke-JettyTransition tray parked
             Start-Sleep -Milliseconds $SettleMs
             $parked=[JettyMetrics]::Read($p.Handle)
+            $kept=[JettyMetrics]::IsWindow($original)
             $restore=Invoke-JettyTransition restore visible
             Start-Sleep -Milliseconds $SettleMs
             $shown=[JettyMetrics]::Read($p.Handle)
-            [pscustomobject]@{Cycle=$index;HideMs=$hide;RestoreMs=$restore;TrayMiB=[math]::Round($parked.PrivateWS/1MB,3);WindowMiB=[math]::Round($shown.PrivateWS/1MB,3)}
+            $p.Refresh()
+            [pscustomobject]@{
+                Cycle=$index; HideMs=$hide; RestoreMs=$restore
+                TrayMiB=[math]::Round($parked.PrivateWS/1MB,3)
+                WindowMiB=[math]::Round($shown.PrivateWS/1MB,3)
+                Reused=$kept -and $script:JettyWindow -eq $original
+                Handles=$p.HandleCount
+            }
         }
         $cycles | Export-Csv -LiteralPath ([IO.Path]::ChangeExtension($Csv,"cycles.csv"))
         $cycles|Format-Table -AutoSize
@@ -173,7 +194,7 @@ try {
     }
     if($CheckTray){
         if($p.ExitCode -ne 0){throw "Tray smoke test failed with code $($p.ExitCode)"}
-        if($trayChecked){"Tray, restore, taskbar minimize, simulated game and exit OK"}
+        if($trayChecked){"Tray, fast restore, delayed release, cold restore, taskbar minimize, simulated game and exit OK"}
     }
     $p.Dispose()
 }

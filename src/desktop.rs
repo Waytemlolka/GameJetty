@@ -29,6 +29,8 @@ pub struct Desktop {
     pub position: Option<Point>,
     pub restoring: bool,
     pending: bool,
+    parked: Option<window::Id>,
+    ticket: usize,
     scroll: f32,
     pub measuring: bool,
     pub at_login: bool,
@@ -127,6 +129,14 @@ impl App {
             }
             return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
         }
+        if let Some(id) = self.desktop.parked.take() {
+            self.window = Some(id);
+            return Task::batch([
+                window::set_mode(id, window::Mode::Windowed),
+                window::minimize(id, false),
+                self.window_ready(id, true),
+            ]);
+        }
         let icon = ::image::load_from_memory(include_bytes!("../assets/icon.png"))
             .ok()
             .and_then(|image| {
@@ -159,6 +169,9 @@ impl App {
     }
     pub fn native_event(&mut self, event: notification::Event) -> Task<Msg> {
         use crate::{Filter, Panel, notification::Event};
+        if let Event::ReleaseWindow(ticket) = event {
+            return self.release_window(ticket);
+        }
         if event == Event::Exit {
             return self.quit();
         }
@@ -235,7 +248,7 @@ impl App {
         }
         self.desktop.restoring = false;
         if let Some(icon) = &self.desktop.bridge {
-            icon.remove();
+            icon.remove(self.desktop.ticket);
         }
         let scroll = widgets::scroll_to(
             "games",
@@ -301,8 +314,10 @@ impl App {
             return window::minimize(id, true);
         };
         self.refresh_tray();
-        if !bridge.place() {
-            bridge.remove();
+        self.desktop.ticket = self.desktop.ticket.wrapping_add(1).max(1);
+        let placement = bridge.park(self.desktop.ticket);
+        if placement == notification::Placement::Unavailable {
+            bridge.remove(self.desktop.ticket);
             if self.desktop.measuring {
                 println!("tray-unavailable");
             }
@@ -312,10 +327,68 @@ impl App {
         self.motion.anchor = offset;
         self.desktop.scroll = offset;
         self.window = None;
-        self.art.clear();
+        self.desktop.parked = Some(id);
         if self.desktop.measuring {
             println!("parked");
         }
-        Task::batch([window::close(id), self.wake_downloads()])
+        // Keep the existing swap chain for fast reopen. If Windows cannot
+        // schedule cleanup, release immediately as on a normal cold close.
+        let hide = if placement == notification::Placement::Timed {
+            window::set_mode(id, window::Mode::Hidden)
+        } else {
+            self.release_window(self.desktop.ticket)
+        };
+        Task::batch([hide, self.wake_downloads()])
+    }
+    fn release_window(&mut self, ticket: usize) -> Task<Msg> {
+        if self.window.is_none()
+            && self.desktop.ticket == ticket
+            && let Some(id) = self.desktop.parked.take()
+        {
+            self.art.clear();
+            return window::close(id);
+        }
+        Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Panel, notification::Event};
+
+    #[test]
+    fn fast_restore_cancels_expiration_and_preserves_a_dialog() {
+        let mut app = App::default();
+        let id = window::Id::unique();
+        app.desktop.ticket = 40;
+        app.desktop.parked = Some(id);
+        app.panel = Panel::Options;
+        let _ = app.update(Msg::Notification(Event::Restore));
+        assert_eq!(app.window, Some(id));
+        assert!(app.desktop.parked.is_none());
+        assert!(!app.desktop.restoring);
+        let _ = app.update(Msg::Notification(Event::ReleaseWindow(40)));
+        assert_eq!(app.window, Some(id));
+        assert_eq!(app.panel, Panel::Options);
+    }
+
+    #[test]
+    fn stale_expiration_does_not_close_a_later_park_or_reopen_the_window() {
+        let mut app = App::default();
+        let id = window::Id::unique();
+        app.desktop.ticket = 41;
+        app.desktop.parked = Some(id);
+        let expire = |n| Msg::Notification(Event::ReleaseWindow(n));
+        let _ = app.update(expire(40));
+        assert_eq!(app.desktop.parked, Some(id));
+        assert_eq!(app.window, None);
+        for _ in 0..2 {
+            let _ = app.update(expire(41));
+            assert!(app.desktop.parked.is_none() && app.window.is_none());
+        }
+        let _ = app.update(Msg::Notification(Event::Restore));
+        assert!(app.desktop.restoring);
+        assert!(app.window.is_some_and(|new| new != id));
     }
 }
