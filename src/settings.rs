@@ -99,6 +99,8 @@ pub struct Settings {
     pub language: crate::i18n::Language,
     pub welcome_done: bool,
     pub auto_updates: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_import: bool,
     pub last_update_check: u64,
     pub appearance: Appearance,
     pub typeface: Typeface,
@@ -142,6 +144,7 @@ impl Default for Settings {
             // Existing settings were written before the first-run guide.
             welcome_done: true,
             auto_updates: false,
+            auto_import: false,
             last_update_check: 0,
             appearance: Appearance::default(),
             animation: Animation::default(),
@@ -303,9 +306,10 @@ mod tests {
             std::env::temp_dir().join(format!("gj-new-settings-{}.json", std::process::id()));
         assert!(!path.exists());
         let mut fresh = Settings::load(&path).unwrap();
-        assert!(!fresh.welcome_done && !fresh.auto_updates);
+        assert!(!fresh.welcome_done && !fresh.auto_updates && !fresh.auto_import);
         let old: Settings = serde_json::from_str(r#"{"sidebar":false}"#).unwrap();
-        assert!(old.welcome_done && !old.auto_updates && !old.sidebar);
+        assert!(old.welcome_done && !old.auto_updates && !old.sidebar && !old.auto_import);
+        fresh.auto_import = true;
         assert_eq!(old.language, crate::i18n::Language::Russian);
         fresh.welcome_done = true;
         fresh.language = crate::i18n::Language::English;
@@ -313,7 +317,7 @@ mod tests {
         fresh.last_update_check = 123;
         fresh.save(&path).unwrap();
         let restored = Settings::load(&path).unwrap();
-        assert!(restored.welcome_done && restored.auto_updates);
+        assert!(restored.welcome_done && restored.auto_updates && restored.auto_import);
         assert_eq!(restored.language, crate::i18n::Language::English);
         assert_eq!(restored.last_update_check, 123);
         fs::remove_file(path).unwrap();

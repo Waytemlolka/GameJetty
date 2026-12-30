@@ -788,6 +788,9 @@ impl App {
     }
 
     fn accounts_page(&self) -> El {
+        if self.sync.active() {
+            return self.sync_box();
+        }
         let Some(local) = &self.local else {
             return self.description(tr!("В деморежиме используются примеры аккаунтов. Чтобы увидеть свои профили Steam, откройте GameJetty в обычном режиме.", "This demo uses sample accounts. Start GameJetty in normal mode to see your Steam accounts."));
         };
@@ -820,6 +823,11 @@ impl App {
             .align_y(Center)
             .spacing(10),
         );
+        if !self.local_only()
+            && (self.can_sync_all() || self.sync.stage.is_some() || self.sync.refreshing())
+        {
+            body = body.push(self.sync_box());
+        }
         if !local.info.archives.is_empty() || !local.info.damaged.is_empty() {
             body = body.push(self.data_action(
                 tr!(
@@ -834,6 +842,8 @@ impl App {
                 tr!("Только локальные данные", "Local data only"),
                 Msg::Show(self.steam_controls_page()),
             ));
+        } else if self.sync.refreshing() {
+            return body.into();
         } else if let Some(active) = local
             .info
             .active
@@ -1335,6 +1345,28 @@ impl App {
                     usize::from(self.local_only()),
                 )
                 .group("steam", tr!("Клиент Steam", "Steam client")),
+                Setting::new(
+                    tr!("Обновлять библиотеку", "Library refresh"),
+                    if self.local_only() {
+                        tr!(
+                            "В локальном режиме автообновление приостановлено.",
+                            "Automatic refresh is paused in local mode."
+                        )
+                    } else {
+                        tr!(
+                            "При открытии обновлять игры подключённого аккаунта, если Steam уже запущен. Без смены профиля.",
+                            "Refresh a linked account when Steam is already open. No account switching."
+                        )
+                    },
+                    [
+                        (
+                            tr!("Активный аккаунт", "Active account"),
+                            Msg::AutoImport(true),
+                        ),
+                        (tr!("Вручную", "Manual"), Msg::AutoImport(false)),
+                    ],
+                    usize::from(!p.auto_import),
+                ),
                 Setting::new(
                     tr!("Установка и удаление", "Install and uninstall"),
                     tr!(

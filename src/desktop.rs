@@ -181,6 +181,7 @@ impl App {
             return self.quit();
         }
         if event == Event::Steam
+            && !self.sync.active()
             && self.local.is_some()
             && !self.local_only()
             && self.launch.is_none()

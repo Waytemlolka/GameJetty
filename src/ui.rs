@@ -28,6 +28,8 @@ mod menubar;
 mod options;
 #[path = "play_ui.rs"]
 mod play_ui;
+#[path = "sync_ui.rs"]
+mod sync_ui;
 #[path = "welcome.rs"]
 mod welcome;
 use crate::{

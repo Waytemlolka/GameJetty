@@ -82,6 +82,7 @@ impl App {
         }
         if self.changing_art.is_some()
             || self.backup_running()
+            || self.sync.refreshing()
             || local.importing
             || local.scanning
             || self.launch.is_some()
@@ -141,6 +142,7 @@ impl App {
     pub(crate) fn clear_profile(&mut self, id: u64) {
         let Some(local) = &mut self.local else { return };
         self.prefs.forget(id);
+        self.sync.forget(id);
         if self.one_choice.is_some_and(|(_, user)| user == id) {
             self.one_choice = None;
         }

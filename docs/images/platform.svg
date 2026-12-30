@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="321" height="32" viewBox="0 0 321 32" role="img" aria-labelledby="title">
-  <title id="title">GameJetty v1.0.1 · Windows x64 · MIT</title>
+  <title id="title">GameJetty v1.0.2 · Windows x64 · MIT</title>
   <g fill="#1d1d1f" stroke="#48484a">
     <rect x=".5" y=".5" width="91.5" height="31" rx="9"/>
     <rect x="100" y=".5" width="138" height="31" rx="9"/>
@@ -11,7 +11,7 @@
   </g>
   <path fill="#dedede" d="m111 11 6-.8v5.4h-6zm7-1 7-1v6.6h-7zm-7 6.6h6V22l-6-.8zm7 0h7V23l-7-1z"/>
   <g fill="#f2f2f2" font-family="Segoe UI,Arial,DejaVu Sans,sans-serif" font-weight="600" font-size="14">
-    <text x="33" y="21">v1.0.1</text>
+    <text x="33" y="21">v1.0.2</text>
     <text x="133" y="21">Windows x64</text>
     <text x="275" y="21">MIT</text>
   </g>

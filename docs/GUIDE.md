@@ -6,15 +6,23 @@
 
 ## Get started
 
-GameJetty v1.0.1 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
+GameJetty v1.0.2 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
 
-1. Choose `GameJetty-v1.0.1-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v1.0.1-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
-2. **Sign in to Steam**. In the first-run tour or **GameJetty → Accounts**, choose **Import games**. Repeat once for each account with that account signed in. Import can include games you haven't installed.
+1. Choose `GameJetty-v1.0.2-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v1.0.2-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
+2. Leave **Launch GameJetty** checked and click **Finish**. Choose **Connect Steam** in the welcome window. GameJetty starts Steam if needed and imports owned and shared games, including uninstalled titles. On a shared PC choose **Manual setup** if other people have saved accounts.
 3. Pick a game in **All games**. Use the menu under its cover to select an account, then click **Play**. Confirm if Steam needs to restart on another account. Complete any sign-in or Steam Guard prompt in Steam.
-4. Bought a game or changed family membership? Choose **Accounts → Refresh games** on the active account. **F5** rereads the local library and saved reports. It does not request new licenses.
+4. Bought a game or changed family membership? Choose **Accounts → Refresh games** for the active account or **Import all libraries** to repeat the full check. **F5** rereads local installations and saved reports.
+
+Importing all libraries can restart Steam several times. GameJetty skips hidden accounts and those without saved sign-in. If the original account requires manual sign-in, GameJetty stays on it. Games or downloads may prevent a switch, including a return to the original profile. Check the active account if the import stops. To import manually, sign in to Steam and select **Accounts → Import games**.
+
+Connecting through the tour enables automatic refresh for the active, previously imported account when Steam is already running. Turn this off under **Settings → Steam → Library refresh → Manual**. Existing installations keep manual refresh by default.
+
+## If the installer won't open
+
+If Windows displays a warning, check the message and the file source. If there is no wizard or running installer and no warning, download **GameJetty-v1.0.2-Setup-Check.exe** from the same release. Open it next to **GameJetty-v1.0.2-Setup.exe**. It looks for that exact setup file next to itself or in Downloads, then offers a file picker if needed. Confirm opening the wizard after SHA-256 verification. Keep any `GJ-CHECK` error code. The helper downloads nothing and leaves Windows protection settings intact.
 
 ```powershell
-Get-FileHash .\GameJetty-v1.0.1-Setup.exe -Algorithm SHA256
+Get-FileHash .\GameJetty-v1.0.2-Setup.exe -Algorithm SHA256
 ```
 
 **Window won’t open?** Try compatibility mode, which draws the interface using the CPU. If GameJetty is running in the tray, quit it first. After the installer finishes, hold **Shift** while opening `GameJetty.exe`. For the portable version, open PowerShell in the extracted folder and run `.\GameJetty.exe --software`.

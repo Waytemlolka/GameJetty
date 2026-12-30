@@ -1,4 +1,4 @@
-//! Explicit import from the *running* Steam client. Never read old console
+//! Import from the *running* Steam client. Never read old console
 //! sessions or keep the raw response, package data, owners or purchase details.
 use crate::{catalog, steam};
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -63,10 +64,18 @@ pub(crate) fn load_file(file: &Path) -> Option<Report> {
         .as_secs();
     Some(report)
 }
+fn lost_access(old: &Report, report: &Report) -> bool {
+    // A game may still be present through a different license.
+    old.games.iter().any(|(id, previous)| {
+        report.games.get(id).is_none_or(|current| {
+            (previous.own && !current.own) || current.family < previous.family
+        })
+    })
+}
 fn save(file: &Path, report: &Report) -> Result<usize, ImportError> {
     if report.unresolved > 0 && file.try_exists().map_err(|_| ImportError::Save)? {
         let old = load_file(file).ok_or(ImportError::Incomplete)?;
-        if old.games.keys().any(|a| !report.games.contains_key(a)) {
+        if lost_access(&old, report) {
             return Err(ImportError::Incomplete);
         }
     }
@@ -192,7 +201,51 @@ pub enum ImportError {
 }
 
 pub fn sync(id: u64) -> Result<usize, ImportError> {
-    let failed = ImportError::Incomplete;
+    import(id, None)
+}
+pub(crate) fn sync_auto(id: u64, cancelled: &AtomicBool) -> Result<usize, ImportError> {
+    let first = import(id, Some(cancelled));
+    if first != Err(ImportError::AccountChanged) || cancelled.load(Ordering::Acquire) {
+        return first;
+    }
+    // An active session can disappear briefly during Steam startup. Discard
+    // the entire first response and request a new one only on the same account.
+    let Some(root) = steam::root() else {
+        return first;
+    };
+    let exe = root.join("steam.exe");
+    if !reconnected(id, || {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        match steam::running() {
+            Some((active, path)) if path.as_os_str().eq_ignore_ascii_case(exe.as_os_str()) => {
+                Ok(Some(active))
+            }
+            Some(_) => Err(()),
+            None => Ok(None),
+        }
+    }) {
+        return first;
+    }
+    import(id, Some(cancelled))
+}
+fn reconnected(id: u64, mut poll: impl FnMut() -> Result<Option<u64>, ()>) -> bool {
+    let mut consecutive = 0;
+    for _ in 0..32 {
+        match poll() {
+            Ok(Some(active)) if active == id => consecutive += 1,
+            Ok(None) => consecutive = 0,
+            _ => return false,
+        }
+        if consecutive >= 6 {
+            return true;
+        }
+    }
+    false
+}
+fn import(id: u64, cancelled: Option<&AtomicBool>) -> Result<usize, ImportError> {
     let changed = ImportError::AccountChanged;
     let (active, exe) = steam::running().ok_or(changed)?;
     let root = exe.parent().ok_or(changed)?;
@@ -201,45 +254,182 @@ pub fn sync(id: u64) -> Result<usize, ImportError> {
     {
         return Err(changed);
     }
-    let mut log = fs::File::open(root.join("logs/console_log.txt")).map_err(|_| failed)?;
-    let start = log.seek(SeekFrom::End(0)).map_err(|_| failed)?;
-    let mut child = crate::client_process(&exe)
+    let check = || {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+            || !steam::running().is_some_and(|(active, path)| {
+                active == id && path.as_os_str().eq_ignore_ascii_case(exe.as_os_str())
+            })
+        {
+            Err(changed)
+        } else {
+            Ok(())
+        }
+    };
+    let file = path(id).ok_or(ImportError::Save)?;
+    let mut backoff = 0;
+    refresh(&file, cancelled.is_some(), check, || {
+        for _ in 0..backoff {
+            std::thread::sleep(Duration::from_millis(150));
+            check()?;
+        }
+        backoff += 8;
+        request(root, &exe, id, check)
+    })
+}
+
+fn refresh(
+    file: &Path,
+    auto: bool,
+    check: impl Fn() -> Result<(), ImportError>,
+    mut read: impl FnMut() -> Result<Report, ImportError>,
+) -> Result<usize, ImportError> {
+    let previous = auto.then(|| load_file(file)).flatten();
+    let mut pending = None;
+    let mut partial: Option<Report> = None;
+    for attempt in 0..if auto { 4 } else { 1 } {
+        // Reserve one extra request only for a valid list awaiting confirmation.
+        if attempt == 3 && pending.is_none() {
+            break;
+        }
+        check()?;
+        let report = match read() {
+            Ok(report) => report,
+            Err(ImportError::Incomplete) => continue,
+            Err(error) => return Err(error),
+        };
+        check()?;
+        if auto && report.unresolved != 0 {
+            if !report.games.is_empty()
+                && partial.as_ref().is_none_or(|old| {
+                    !lost_access(old, &report)
+                        && (old.games != report.games || report.unresolved < old.unresolved)
+                })
+            {
+                partial = Some(report);
+            }
+            continue;
+        }
+        // Right after login, even a well-formed response may arrive before
+        // shared titles. Confirm new, empty or reduced libraries on a second read.
+        if auto
+            && (previous.is_none()
+                || report.games.is_empty()
+                || previous
+                    .as_ref()
+                    .is_some_and(|old| lost_access(old, &report)))
+            && pending.as_ref() != Some(&report.games)
+        {
+            pending = Some(report.games);
+            continue;
+        }
+        return save(file, &report);
+    }
+    // A partial first import can expose useful games, but never mark it as
+    // complete or replace an existing, complete library in the background.
+    if let Some(report) = partial
+        && previous.is_none_or(|old| old.unresolved != 0)
+    {
+        check()?;
+        save(file, &report)?;
+    }
+    Err(ImportError::Incomplete)
+}
+
+fn request(
+    root: &Path,
+    exe: &Path,
+    id: u64,
+    check: impl Fn() -> Result<(), ImportError>,
+) -> Result<Report, ImportError> {
+    let failed = ImportError::Incomplete;
+    let path = root.join("logs/console_log.txt");
+    let mut log = ConsoleTail::open(&path)?;
+    check()?;
+    let mut child = crate::client_process(exe)
         .arg("+licenses_print")
         .spawn()
         .map_err(|_| failed)?;
-    let mut last = start;
-    let mut stable = 0;
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(180));
-        if steam::active_user() != Some(id) {
-            return Err(changed);
+        check()?;
+        if child.try_wait().map_err(|_| failed)?.is_some()
+            && let Some(data) = log.poll(&path)?
+        {
+            return build(&String::from_utf8_lossy(&data), root, id).ok_or(failed);
         }
-        let end = log.metadata().map_err(|_| failed)?.len();
-        if end < start || end - start > 32 << 20 {
-            return Err(failed);
-        }
-        if end == last && end > start {
-            stable += 1
-        } else {
-            stable = 0
-        }
-        last = end;
-        if stable < 4 || !matches!(child.try_wait(), Ok(Some(_))) {
-            continue;
-        }
-        let mut data = vec![0; (end - start) as usize];
-        log.read_exact(&mut data).map_err(|_| failed)?;
-        let result = build(&String::from_utf8_lossy(&data), root, id).ok_or(failed)?;
-        if steam::active_user() != Some(id) {
-            return Err(changed);
-        }
-        return save(&path(id).ok_or(ImportError::Save)?, &result);
     }
     Err(failed)
+}
+
+// Capture a new boundary before *each* request. A clean client may create
+// console_log.txt only when the command arrives. GameJetty never creates it.
+struct ConsoleTail {
+    file: Option<fs::File>,
+    start: u64,
+    last: u64,
+    stable: u8,
+}
+impl ConsoleTail {
+    fn existing(path: &Path) -> Result<Option<fs::File>, ImportError> {
+        match fs::File::open(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(ImportError::Incomplete),
+        }
+    }
+    fn open(path: &Path) -> Result<Self, ImportError> {
+        let mut file = Self::existing(path)?;
+        let start = match &mut file {
+            Some(log) => log
+                .seek(SeekFrom::End(0))
+                .map_err(|_| ImportError::Incomplete)?,
+            None => 0,
+        };
+        Ok(Self {
+            file,
+            start,
+            last: start,
+            stable: 0,
+        })
+    }
+    fn poll(&mut self, path: &Path) -> Result<Option<Vec<u8>>, ImportError> {
+        if self.file.is_none() {
+            self.file = Self::existing(path)?;
+        }
+        let Some(log) = &mut self.file else {
+            return Ok(None);
+        };
+        let end = log.metadata().map_err(|_| ImportError::Incomplete)?.len();
+        if end < self.last || end - self.start > 32 << 20 {
+            return Err(ImportError::Incomplete);
+        }
+        self.stable = if end == self.last && end > self.start {
+            self.stable + 1
+        } else {
+            0
+        };
+        self.last = end;
+        if self.stable < 4 {
+            return Ok(None);
+        }
+        let mut data = vec![0; (end - self.start) as usize];
+        log.read_exact(&mut data)
+            .map_err(|_| ImportError::Incomplete)?;
+        Ok(Some(data))
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_gap_requires_a_new_stable_session_and_a_different_user_is_final() {
+        let mut polls = [None, Some(2), None].into_iter();
+        assert!(reconnected(2, || Ok(polls.next().unwrap_or(Some(2)))));
+        let mut polls = [None, Some(3)].into_iter();
+        assert!(!reconnected(2, || Ok(polls.next().unwrap_or(Some(2)))));
+        assert!(!reconnected(2, || Ok(None)));
+        assert!(!reconnected(2, || Err(())));
+    }
     const HEADER: &str = "[t] ExecCommandLine: \"steam +licenses_print\"\n";
     fn block(package: u32, state: &str, ids: &[u32]) -> String {
         let items = ids.iter().map(|id| format!("{id}, ")).collect::<String>();
@@ -315,6 +505,212 @@ mod tests {
         assert!(next.games[&3].own);
         assert!(!next.games.contains_key(&5));
         assert!(!serde_json::to_string(&report).unwrap().contains("120"));
+    }
+    fn temp_file(case: &str) -> PathBuf {
+        let file = std::env::temp_dir().join(format!(
+            "gamejetty-{case}-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        assert!(!file.exists());
+        file
+    }
+    fn one_game(own: bool, family: u32, unresolved: usize) -> Report {
+        Report {
+            games: BTreeMap::from([(
+                10,
+                Access {
+                    own,
+                    family,
+                    hidden: false,
+                },
+            )]),
+            unresolved,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn partial_import_preserves_both_license_types_for_the_same_game() {
+        let file = temp_file("access");
+        assert_eq!(save(&file, &one_game(true, 2, 0)), Ok(1));
+        let original = fs::read(&file).unwrap();
+        for partial in [
+            one_game(false, 2, 1),
+            one_game(true, 0, 1),
+            one_game(true, 1, 1),
+        ] {
+            assert_eq!(save(&file, &partial), Err(ImportError::Incomplete));
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+        assert_eq!(save(&file, &one_game(true, 3, 1)), Ok(1));
+        assert_eq!(save(&file, &one_game(false, 1, 0)), Ok(1));
+        assert_eq!(load_file(&file).unwrap().games, one_game(false, 1, 0).games);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn first_login_retries_catalog_and_partial_results_before_saving() {
+        let file = temp_file("first-login");
+        let mut responses = [
+            Err(ImportError::Incomplete),
+            Ok(one_game(false, 1, 1)),
+            Ok(one_game(true, 2, 0)),
+            Ok(one_game(true, 2, 0)),
+        ]
+        .into_iter();
+        assert_eq!(
+            refresh(
+                &file,
+                true,
+                || Ok(()),
+                || {
+                    assert!(!file.exists());
+                    responses.next().unwrap()
+                }
+            ),
+            Ok(1)
+        );
+        assert_eq!(responses.len(), 0);
+        assert_eq!(load_file(&file).unwrap().games, one_game(true, 2, 0).games);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn first_personal_only_reply_must_wait_for_family_data() {
+        let file = temp_file("family-late");
+        let mut results = [
+            one_game(true, 0, 0),
+            one_game(true, 3, 0),
+            one_game(true, 3, 0),
+        ]
+        .into_iter();
+        assert_eq!(
+            refresh(&file, true, || Ok(()), || Ok(results.next().unwrap())),
+            Ok(1)
+        );
+        assert_eq!(load_file(&file).unwrap().games[&10].family, 3);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn incomplete_auto_import_never_reports_success_or_overwrites_a_good_snapshot() {
+        let file = temp_file("bounded");
+        let mut attempts = 0;
+        assert_eq!(
+            refresh(
+                &file,
+                true,
+                || Ok(()),
+                || {
+                    attempts += 1;
+                    Ok(one_game(false, 1, 1))
+                }
+            ),
+            Err(ImportError::Incomplete)
+        );
+        assert_eq!(attempts, 3);
+        assert_eq!(load_file(&file).unwrap().unresolved, 1);
+        save(&file, &one_game(true, 1, 0)).unwrap();
+        let original = fs::read(&file).unwrap();
+        assert_eq!(
+            refresh(&file, true, || Ok(()), || Ok(one_game(false, 1, 1))),
+            Err(ImportError::Incomplete)
+        );
+        assert_eq!(fs::read(&file).unwrap(), original);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn transient_loss_does_not_replace_a_complete_snapshot() {
+        let file = temp_file("family");
+        let complete = one_game(true, 2, 0);
+        save(&file, &complete).unwrap();
+        let mut reads = [Report::default(), one_game(true, 0, 0), complete.clone()].into_iter();
+        assert_eq!(
+            refresh(&file, true, || Ok(()), || Ok(reads.next().unwrap())),
+            Ok(1)
+        );
+        assert_eq!(reads.len(), 0);
+        assert_eq!(load_file(&file).unwrap().games, complete.games);
+        let mut count = 0;
+        assert_eq!(
+            refresh(
+                &file,
+                true,
+                || Ok(()),
+                || {
+                    count += 1;
+                    Ok(one_game(true, 0, 0))
+                }
+            ),
+            Ok(1)
+        );
+        assert_eq!(count, 2);
+        assert_eq!(load_file(&file).unwrap().games[&10].family, 0);
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn manual_import_keeps_one_command_and_explicit_ownership_changes() {
+        let file = temp_file("manual");
+        save(&file, &one_game(true, 1, 0)).unwrap();
+        let mut count = 0;
+        assert_eq!(
+            refresh(
+                &file,
+                false,
+                || Ok(()),
+                || {
+                    count += 1;
+                    Ok(Report::default())
+                }
+            ),
+            Ok(0)
+        );
+        assert_eq!(count, 1);
+        assert!(load_file(&file).unwrap().games.is_empty());
+        fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn cancellation_or_profile_change_prevents_writes_and_retries() {
+        let file = temp_file("cancelled");
+        let changed = std::cell::Cell::new(false);
+        let check = || {
+            if changed.get() {
+                Err(ImportError::AccountChanged)
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            refresh(&file, true, check, || {
+                changed.set(true);
+                Ok(one_game(true, 0, 0))
+            }),
+            Err(ImportError::AccountChanged)
+        );
+        assert_eq!(
+            refresh(&file, true, check, || panic!("unexpected command")),
+            Err(ImportError::AccountChanged)
+        );
+        assert!(!file.exists());
+    }
+    #[test]
+    fn fresh_console_output_excludes_earlier_sessions_even_after_a_retry() {
+        use std::io::Write;
+        let file = temp_file("new-log");
+        let mut first = ConsoleTail::open(&file).unwrap();
+        assert!(first.poll(&file).unwrap().is_none());
+        fs::write(&file, b"new log").unwrap();
+        let read = |tail: &mut ConsoleTail| (0..8).find_map(|_| tail.poll(&file).unwrap()).unwrap();
+        assert_eq!(read(&mut first), b"new log");
+        let mut retry = ConsoleTail::open(&file).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(b"next")
+            .unwrap();
+        assert_eq!(read(&mut retry), b"next");
+        let mut truncated = ConsoleTail::open(&file).unwrap();
+        fs::write(&file, b"x").unwrap();
+        assert_eq!(truncated.poll(&file), Err(ImportError::Incomplete));
+        fs::remove_file(file).unwrap();
     }
     #[test]
     fn incomplete_history_cannot_replace_a_more_complete_profile() {

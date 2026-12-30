@@ -152,6 +152,13 @@ try {
 
     Invoke-GJInstaller $before
     Assert-GJInstall $old $previousVersion
+    # The interactive Finish button must only launch the executable whose
+    # identity was just recorded. Exercise its check without launching the app.
+    $changed=Join-Path $testRoot 'simulate-changed-launch-target'
+    Set-Content -LiteralPath $changed -Value $tag
+    Invoke-GJInstaller $after -ExpectFailure
+    Assert-GJInstall $old $previousVersion
+    Remove-GJFixtureEntry $changed
     Set-Content -LiteralPath $later -Value $tag
     Invoke-GJInstaller $after -ExpectFailure
     Assert-GJInstall $old $previousVersion
@@ -202,7 +209,7 @@ try {
     if($CheckApp){Test-GJFirstStart}
     Invoke-GJInstaller $uninstall
     if((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $link)){throw 'Fresh uninstall left files'}
-    "PASS | isolated NSIS $previousVersion -> $Version | $($manifest.Count) payload hashes, clean and upgrade rollback, shortcut, uninstall record, reinstall, uninstall, data retention, mutex, path override, lock, junction, hard link, substitution"
+    "PASS | isolated NSIS $previousVersion -> $Version | $($manifest.Count) payload hashes, clean and upgrade rollback, launch target validation, shortcut, uninstall record, reinstall, uninstall, data retention, mutex, path override, lock, junction, hard link, substitution"
 } catch {
     Write-Warning "Inspect test fixture $testRoot and $key"
     throw

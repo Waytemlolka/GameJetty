@@ -47,10 +47,11 @@ try {
     if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Unexpected release version'}
     $bundle=Join-Path $root "GameJetty-v$version"
     $setup="$bundle-Setup.exe"
+    $assistant="$bundle-Setup-Check.exe"
     $portable="$bundle-portable.zip"
     $source="$bundle-source.zip"
     $manifest=Join-Path $root 'SHA256SUMS.txt'
-    foreach($path in $bundle,$setup,$portable,$source,$manifest){
+    foreach($path in $bundle,$setup,$assistant,$portable,$source,$manifest){
         if(Test-Path -LiteralPath $path){throw "Refusing to overwrite $path"}
     }
     $tracked=@(git ls-tree -r --name-only $commit)
@@ -93,6 +94,8 @@ try {
     $exe=Join-Path $bundle 'GameJetty.exe'
     & ./installer/build.ps1 -InputDir $bundle -OutputFile $setup -Makensis $compiler -Version $version
     & ./scripts/check-binary.ps1 -File $setup
+    & ./tools/setup-assistant/build.ps1 -Setup $setup -OutputFile $assistant -Version $version
+    & ./scripts/check-binary.ps1 -File $assistant
     $files=@($payload|ForEach-Object {Join-Path $bundle (Split-Path -Leaf $_)})
     Compress-Archive -LiteralPath $files -DestinationPath $portable
     $expected=foreach($path in $files){
@@ -104,13 +107,13 @@ try {
     $names=@($tracked|ForEach-Object {"GameJetty/$_"})
     if(Compare-Object $names @((Get-GJArchiveFiles $source).Name)){throw 'Source archive mismatch'}
     Assert-GJClean
-    $checksums=foreach($file in $exe,$portable,$setup,$source){
+    $checksums=foreach($file in $exe,$portable,$setup,$assistant,$source){
         $relative=[IO.Path]::GetRelativePath($bundle,$file).Replace('\','/')
         (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()+'  '+$relative
     }
     $checksums|Set-Content -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Encoding ascii
     # Use flat file names for the checksum file distributed with release assets.
-    $public=foreach($file in $portable,$setup,$source){
+    $public=foreach($file in $portable,$setup,$assistant,$source){
         (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()+'  '+(Split-Path -Leaf $file)
     }
     $public|Set-Content -LiteralPath $manifest -Encoding ascii

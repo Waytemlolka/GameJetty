@@ -46,6 +46,8 @@ jobs:
           ./tools/notices.ps1 -CargoAbout $tools.CargoAbout -Check
       - name: Run formatting, Clippy, tests and release checks
         run: ./scripts/verify.ps1 -NoWindow
+      - name: Test setup assistant with synthetic inputs
+        run: ./tools/setup-assistant/test.ps1
       - name: Build and verify Windows packages
         run: ./scripts/package.ps1 -OutputDir ../gj-dist -Makensis $env:GJ_NSIS -CargoAbout $env:GJ_ABOUT
       - name: Keep manual test builds for seven days
@@ -58,6 +60,7 @@ jobs:
           compression-level: 0
           path: |
             ../gj-dist/*-Setup.exe
+            ../gj-dist/*-Setup-Check.exe
             ../gj-dist/*-portable.zip
             ../gj-dist/*-source.zip
             ../gj-dist/SHA256SUMS.txt

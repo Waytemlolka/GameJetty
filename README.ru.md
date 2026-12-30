@@ -4,7 +4,7 @@
 <p>
   <a href="https://github.com/Waytemlolka/GameJetty/releases/latest"><img src="docs/images/download-ru.png" alt="Скачать для Windows" height="30"></a>
   &nbsp;
-  <img src="docs/images/platform.svg" alt="v1.0.1 · Windows x64 · MIT" height="23">
+  <img src="docs/images/platform.svg" alt="v1.0.2 · Windows x64 · MIT" height="23">
   <a href="https://github.com/Waytemlolka/GameJetty/releases"><img src="https://img.shields.io/github/downloads/Waytemlolka/GameJetty/total?label=%D0%97%D0%B0%D0%B3%D1%80%D1%83%D0%B7%D0%BA%D0%B8%20%D1%84%D0%B0%D0%B9%D0%BB%D0%BE%D0%B2&amp;labelColor=1d1d1f&amp;color=404044&amp;style=flat&amp;cacheSeconds=300" alt="Загрузки файлов" height="23"></a>
 </p>
 <!-- /web-only -->
@@ -32,11 +32,13 @@
 
 Для Windows 10 и 11 x64. Чтобы импортировать лицензии и запускать игры Steam, установите клиент Steam.
 
-1. Скачайте [установщик или переносную версию](https://github.com/Waytemlolka/GameJetty/releases/latest). Сборки без цифровой подписи. [Сверьте SHA-256](docs/GUIDE.ru.md) с `SHA256SUMS.txt`, затем запустите `GameJetty-v1.0.1-Setup.exe` или распакуйте `GameJetty-v1.0.1-portable.zip` в отдельную папку.
-2. Войдите в Steam. Откройте **GameJetty → Аккаунты → Загрузить игры**. Повторите импорт для каждого своего профиля.
+1. Скачайте [установщик или переносную версию](https://github.com/Waytemlolka/GameJetty/releases/latest). Сборки без цифровой подписи. [Сверьте SHA-256](docs/GUIDE.ru.md) с `SHA256SUMS.txt`, затем запустите `GameJetty-v1.0.2-Setup.exe` или распакуйте `GameJetty-v1.0.2-portable.zip` в отдельную папку.
+2. На последнем экране оставьте **Запустить GameJetty**. При первом открытии нажмите **Подключить Steam**. GameJetty запустит Steam, проверит сохранённые профили по очереди и попробует вернуть исходный. Если вы уже пользовались приложением, откройте **Аккаунты → Загрузить все библиотеки**.
 3. В разделе **Все игры** выберите аккаунт под обложкой и нажмите **Играть**.
 
-Если окно не открывается, попробуйте режим совместимости. После установки запустите `GameJetty.exe`, удерживая **Shift**, или выполните `.\GameJetty.exe --software` в PowerShell из распакованной папки.
+**Мастер установки не появился?** Если Windows не выдала предупреждение, скачайте из того же выпуска `GameJetty-v1.0.2-Setup-Check.exe`. Откройте его рядом с установщиком. Помощник проверит файл и предложит открыть мастер. [Как проверить установщик](docs/GUIDE.ru.md)
+
+**Программа уже установлена, но окно не открывается?** Запустите `GameJetty.exe`, удерживая **Shift**, или выполните `.\GameJetty.exe --software` в PowerShell из распакованной папки.
 
 ## Выбор аккаунта
 

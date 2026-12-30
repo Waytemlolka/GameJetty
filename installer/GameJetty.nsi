@@ -2,7 +2,9 @@
 Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
-SetCompressor /SOLID zlib
+; Extract the wizard resources and the application independently. Avoid
+; creating a temporary backing file for a solid application archive.
+SetCompressor zlib
 SetOverwrite off
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -50,6 +52,10 @@ VIAddVersionKey /LANG=1049 "LegalCopyright" "Copyright (c) 2026 Waytemlolka"
 !define MUI_WELCOMEPAGE_TITLE_3LINES
 !define MUI_FINISHPAGE_TITLE "$(FinishTitle)"
 !define MUI_FINISHPAGE_TEXT "$(FinishText)"
+!define MUI_FINISHPAGE_TEXT_LARGE
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchGameJetty
+!define MUI_FINISHPAGE_RUN_TEXT "$(LaunchText)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ReadyToInstall
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -68,8 +74,12 @@ LangString WelcomeText ${LANG_ENGLISH} "Setup will install GameJetty for your Wi
 LangString WelcomeText ${LANG_RUSSIAN} "Программа будет установлена для текущего пользователя. В меню «Пуск» появится ярлык GameJetty.$\r$\n$\r$\nПеред установкой выберите «GameJetty → Выход» или нажмите Alt+F4 в приложении. Крестик может оставить его в трее.$\r$\n$\r$\nНастройки, списки игр и коллекции сохранятся."
 LangString FinishTitle ${LANG_ENGLISH} "GameJetty is installed"
 LangString FinishTitle ${LANG_RUSSIAN} "GameJetty установлен"
-LangString FinishText ${LANG_ENGLISH} "Open GameJetty from the Start menu.$\r$\n$\r$\nSign in through Steam. To import your library, follow the welcome guide or open Settings → Accounts in GameJetty."
-LangString FinishText ${LANG_RUSSIAN} "Откройте GameJetty из меню «Пуск».$\r$\n$\r$\nВойдите в аккаунт в Steam. Чтобы загрузить библиотеку, пройдите знакомство с GameJetty или откройте «Настройки → Аккаунты»."
+LangString FinishText ${LANG_ENGLISH} "Open GameJetty now or later from the Start menu. You can connect your Steam libraries when you first open the app."
+LangString FinishText ${LANG_RUSSIAN} "Откройте GameJetty сейчас или позже из меню «Пуск». При первом запуске можно подключить библиотеки Steam."
+LangString LaunchText ${LANG_ENGLISH} "Launch GameJetty"
+LangString LaunchText ${LANG_RUSSIAN} "Запустить GameJetty"
+LangString LaunchFailed ${LANG_ENGLISH} "GameJetty is installed, but Windows could not open it. Try opening GameJetty from the Start menu."
+LangString LaunchFailed ${LANG_RUSSIAN} "GameJetty установлен, но Windows не удалось открыть приложение. Попробуйте запустить GameJetty из меню «Пуск»."
 LangString UninstallText ${LANG_ENGLISH} "Choose GameJetty → Quit or press Alt+F4 to close the app. Uninstalling GameJetty will keep your games, collections and settings."
 LangString UninstallText ${LANG_RUSSIAN} "Закройте GameJetty через меню «Выход» или Alt+F4. Удалится только программа. Игры, коллекции и настройки сохранятся."
 LangString CloseTip ${LANG_ENGLISH} "Choose GameJetty → Quit to close the app and try again. If the error persists, check your access to the installation files."
@@ -86,6 +96,7 @@ LangString LocalDriveRequired ${LANG_RUSSIAN} "Для установки тре�
 Function ReadyToInstall
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
+    BringToFront
 FunctionEnd
 
 ; Each target is explicitly named. The menu link is on the same volume as
@@ -129,6 +140,7 @@ Var Completed
 Var Staged
 Var ReleaseVersion
 Var OldVersion
+Var LaunchHandle
 
 !macro Fail message
     MessageBox MB_OK|MB_ICONSTOP "${message}" /SD IDOK
@@ -227,13 +239,26 @@ Function ${Prefix}Identify
         SetErrors
         Return
     ${EndIf}
+    StrCpy $R1 $1
+    Call ${Prefix}ReadIdentity
+    System::Call 'kernel32::CloseHandle(p R1)'
+    ${If} $FileId == ""
+        SetErrors
+        Return
+    ${EndIf}
+    ClearErrors
+FunctionEnd
+
+; Inspect an already open handle ($1). Leave lifetime control to the caller
+; so a successful launch check can deny replacement through ExecShell.
+Function ${Prefix}ReadIdentity
+    StrCpy $FileId ""
     System::Alloc 52
     Pop $2
+    StrCmp $2 0 done
     System::Call 'kernel32::GetFileInformationByHandle(p r1,p r2)i.r3'
-    System::Call 'kernel32::CloseHandle(p r1)'
     ${If} $3 = 0
         System::Free $2
-        SetErrors
         Return
     ${EndIf}
     System::Call '*$2(i.r0,l,l,i.r3,i.r4,i.r5,i.r6,i.r7,i.r8,i.r9,i.r1)'
@@ -241,16 +266,51 @@ Function ${Prefix}Identify
     IntOp $0 $0 & 0x411
     ${If} $0 != 0
     ${OrIf} $8 != 1
-        SetErrors
         Return
     ${EndIf}
     StrCpy $FileId "$5,$9,$1,$6,$7,$4,$3"
-    ClearErrors
+done:
 FunctionEnd
 !macroend
 
 !insertmacro Both ""
 !insertmacro Both "un."
+
+; The user may leave the Finish page open. Recheck the staged EXE's
+; identity under a read-only sharing lock before handing it to Windows.
+Function PinLaunch
+    StrCpy $0 "$INSTDIR\GameJetty.exe"
+    System::Call 'kernel32::CreateFileW(w r0, i 0x80000000, i 1, p 0, i 3, i 0x00200000, p 0) p.r1'
+    StrCpy $LaunchHandle $1
+    StrCmp $1 -1 done
+    Call ReadIdentity
+    ${If} $FileId == ""
+    ${OrIf} $FileId != $PendingId1
+        System::Call 'kernel32::CloseHandle(p $LaunchHandle)'
+        StrCpy $LaunchHandle -1
+    ${EndIf}
+done:
+FunctionEnd
+
+Function LaunchGameJetty
+    IfSilent done
+    Call PinLaunch
+    ${If} $LaunchHandle = -1
+        MessageBox MB_OK|MB_ICONSTOP "$(ForeignFile)"
+        Return
+    ${EndIf}
+    ClearErrors
+    SetOutPath "$INSTDIR"
+    IfErrors failed
+    ExecShell open "$INSTDIR\GameJetty.exe" "" SW_SHOWNORMAL
+    IfErrors failed
+    Goto close
+failed:
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(LaunchFailed)"
+close:
+    System::Call 'kernel32::CloseHandle(p $LaunchHandle)'
+done:
+FunctionEnd
 
 !macro Check i dir name
     StrCpy $InspectPath "${dir}\${name}"
@@ -426,6 +486,14 @@ Section "GameJetty"
     !ifdef TESTID
         ; Simulate a failure after registration only inside the isolated QA build.
         IfFileExists "${TESTROOT}\fail-after-register" rollback
+        IfErrors rollback
+        ; Validate both paths of the interactive guard in a silent fixture.
+        ${If} ${FileExists} "${TESTROOT}\simulate-changed-launch-target"
+            StrCpy $PendingId1 "changed"
+        ${EndIf}
+        Call PinLaunch
+        StrCmp $LaunchHandle -1 rollback
+        System::Call 'kernel32::CloseHandle(p $LaunchHandle)'
     !endif
     IfErrors rollback
     !insertmacro Each DiscardBackup

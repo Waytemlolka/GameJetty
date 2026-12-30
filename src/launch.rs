@@ -1,6 +1,8 @@
 //! Launch, install and uninstall requests go to the installed Steam client.
 //! Steam owns the installation dialogs and all changes to game files.
 //! Switching and submitting the AppID are separate, cancellable steps.
+#[path = "autosync.rs"]
+pub(crate) mod autosync;
 #[path = "tray.rs"]
 pub(crate) mod tray;
 use crate::{App, Msg, Panel, activity, settings::HideSteam, steam, transfers};
@@ -10,7 +12,7 @@ use std::{
     process::Command,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -29,7 +31,7 @@ const CHANGED: &str =
     "В Steam открыт другой аккаунт. Действие отменено. Проверьте выбранный профиль.";
 const NO_ACCESS: &str =
     "Установка или доступ больше не подтверждены. Обновите библиотеку и проверьте аккаунт.";
-const CANCELLED: &str = "Запуск отменён.";
+pub(crate) const CANCELLED: &str = "Запуск отменён.";
 const SIGN_IN: &str =
     "Не удалось подтвердить вход. Войдите в выбранный профиль в Steam и попробуйте снова.";
 const PATH_MISMATCH: &str = "Путь к работающему Steam отличается от найденной установки.";
@@ -333,6 +335,10 @@ fn check_transfers(root: &Path) -> Result<()> {
 }
 
 fn switch(req: &Request) -> Result<Phase> {
+    switch_checked(req, false, None)
+}
+
+fn switch_checked(req: &Request, require_source: bool, stop: Option<&AtomicBool>) -> Result<Phase> {
     let root = if req.action == Action::Change {
         client_root()?
     } else {
@@ -341,6 +347,11 @@ fn switch(req: &Request) -> Result<Phase> {
     let running = activity::client_running()?;
     let selector = steam::saved_selector(&root, req.user);
     let active = current(&root)?;
+    if require_source
+        && (!running || active.is_none() || active != req.original || selector.is_none())
+    {
+        return Err(CHANGED);
+    }
     let action = action_before_switch(
         req.original,
         active,
@@ -361,6 +372,9 @@ fn switch(req: &Request) -> Result<Phase> {
             }
             if current(&root)? != req.original || req.original.is_none() {
                 return Err(CHANGED);
+            }
+            if stop.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err(CANCELLED);
             }
             req.check()?;
             steam_command(&root)
@@ -392,15 +406,30 @@ fn switch(req: &Request) -> Result<Phase> {
 
 // A stale ActiveUser alone is not evidence that a session is ready.
 fn wait_for_session(req: &Request) -> Result<Phase> {
+    wait_for_stable_session(req, 4, None)
+}
+fn wait_for_stable_session(
+    req: &Request,
+    required: u8,
+    stop: Option<&AtomicBool>,
+) -> Result<Phase> {
     let root = steam::root().ok_or(FAILED)?;
     let started = Instant::now();
     let mut matches = 0;
+    let mut stopping = None;
     while started.elapsed() < Duration::from_secs(100) {
         req.check()?;
+        // A restart may have already happened. Allow a short grace period to
+        // identify the target so the batch can safely restore the source.
+        if stop.is_some_and(|c| c.load(Ordering::Acquire))
+            && stopping.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(12)
+        {
+            return Err(SIGN_IN);
+        }
         match current(&root)? {
             Some(id) if id == req.user => {
                 matches += 1;
-                if matches >= 4 {
+                if matches >= required {
                     req.check()?;
                     if req.switch_tray {
                         tray::minimize(&root, req.user);
@@ -565,6 +594,7 @@ impl App {
         if original == Some(user) {
             return Task::none();
         }
+        self.sync.stop_refresh();
         self.keep_steam_open();
         self.panel = Panel::Launch;
         self.launch = Some(Launch {
@@ -607,6 +637,7 @@ impl App {
             self.one_choice = None;
         }
         let original = self.local.as_ref().and_then(|l| l.info.active);
+        self.sync.stop_refresh();
         tray::cancel();
         self.panel = Panel::Launch;
         let launch = Launch {

@@ -37,6 +37,8 @@ GameJetty uses Rust and Iced. `src/main.rs` routes messages. `library.rs` and `s
 
 ## Packaging and CI
 
+The optional Setup Check utility uses the Windows .NET Framework 4 C# compiler. Packaging embeds the SHA-256 of the final installer. Run `./tools/setup-assistant/test.ps1` to exercise the file checks and the launch prompt with synthetic files.
+
 Use a clean checkout with all dependencies fetched. `./tools/ci-tools.ps1` downloads pinned versions of cargo-audit, cargo-about and NSIS to a **new** directory with SHA-256 verification. It does not change PATH. Locally installed equivalents also work. Test releases in a new output directory.
 
 ```powershell

@@ -23,8 +23,8 @@ impl Step {
                 "Bring your Steam accounts together in one library. Choose a language and theme to get started."
             ),
             Self::Profiles => tr!(
-                "Загрузите личные и семейные игры, в том числе неустановленные. Для каждого аккаунта по очереди войдите в Steam и вернитесь сюда.",
-                "Include shared and uninstalled games. Sign in to each account in Steam and come back here to import its library."
+                "Добавьте личные и семейные игры, включая те, которые ещё не установлены.",
+                "Import owned and shared games, including those you haven’t installed."
             ),
             Self::Library => tr!(
                 "У каждой игры одна карточка, даже если доступ есть у нескольких аккаунтов.",
@@ -98,56 +98,106 @@ impl App {
         ]
         .align_y(Center)
         .spacing(10);
+        let quick = step == Step::Welcome && self.can_sync_all();
+        let lead = if quick {
+            tr!(
+                "«Подключить Steam» запустит клиент, по очереди войдёт в сохранённые профили и вернёт исходный. В дальнейшем автоматически обновляется только активный профиль.",
+                "Connect Steam to start the client, switch through saved accounts and return to the original. Only the active account refreshes automatically later."
+            )
+        } else {
+            step.lead()
+        };
         let body = column![
             self.bold(step.title(), 23.).wrapping(text::Wrapping::Word),
-            self.guide_text(step.lead()),
+            self.guide_text(lead),
             v(3.),
             content,
         ]
         .spacing(9)
         .width(Fill);
         let mut footer = row![].spacing(10).align_y(Center);
-        if step.next().is_some() {
+        if self.sync.active() {
             footer = footer.push(
                 self.btn(
-                    self.label(tr!("Пропустить", "Skip tour"), 13., GRAY),
-                    Msg::Show(Panel::Closed),
-                    0,
-                    0,
+                    self.label(tr!("Остановить", "Stop import"), 13., WHITE),
+                    Msg::StopSync,
+                    colors.raised,
+                    colors.edge,
                 )
-                .padding([9, 10]),
+                .padding([9, 14]),
             );
-        }
-        footer = footer.push(gap());
-        if let Some(back) = step.previous() {
+        } else {
+            if step.next().is_some() {
+                footer = footer.push(
+                    self.btn(
+                        self.label(
+                            if step == Step::Profiles
+                                && matches!(
+                                    self.sync.stage,
+                                    Some(crate::autosync::Event::Done(Ok(())))
+                                )
+                            {
+                                tr!("В библиотеку", "Open library")
+                            } else {
+                                tr!("Пропустить", "Skip tour")
+                            },
+                            13.,
+                            GRAY,
+                        ),
+                        Msg::Show(Panel::Closed),
+                        0,
+                        0,
+                    )
+                    .padding([9, 10]),
+                );
+            }
+            footer = footer.push(gap());
+            if quick {
+                footer = footer.push(
+                    self.btn(
+                        self.label(tr!("Вручную", "Manual setup"), 13., 210),
+                        Msg::Show(Panel::Welcome(Step::Profiles)),
+                        0,
+                        0,
+                    )
+                    .padding([9, 10]),
+                );
+            }
+            if let Some(back) = step.previous() {
+                footer = footer.push(
+                    self.btn(
+                        self.label(tr!("Назад", "Back"), 13., 210),
+                        Msg::Show(Panel::Welcome(back)),
+                        0,
+                        colors.divider + 12,
+                    )
+                    .padding([9, 16]),
+                );
+            }
+            let (next, label) = match step.next() {
+                Some(page) => (Panel::Welcome(page), tr!("Далее", "Next")),
+                None => (Panel::Closed, tr!("В библиотеку", "Open library")),
+            };
+            let (action, label) = if quick {
+                (Msg::SyncAll, tr!("Подключить Steam", "Connect Steam"))
+            } else {
+                (Msg::Show(next), label)
+            };
             footer = footer.push(
                 self.btn(
-                    self.label(tr!("Назад", "Back"), 13., 210),
-                    Msg::Show(Panel::Welcome(back)),
+                    row![
+                        self.label(label, 14., 19).font(self.face(Weight::Semibold)),
+                        icon("next", 14., 25)
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                    action,
+                    241,
                     0,
-                    colors.divider + 12,
                 )
                 .padding([9, 16]),
             );
         }
-        let (next, label) = match step.next() {
-            Some(page) => (Panel::Welcome(page), tr!("Далее", "Next")),
-            None => (Panel::Closed, tr!("В библиотеку", "Open library")),
-        };
-        footer = footer.push(
-            self.btn(
-                row![
-                    self.label(label, 14., 19).font(self.face(Weight::Semibold)),
-                    icon("next", 14., 25)
-                ]
-                .spacing(8)
-                .align_y(Center),
-                Msg::Show(next),
-                241,
-                0,
-            )
-            .padding([9, 16]),
-        );
         let divider = container(space())
             .width(Fill)
             .height(1)
@@ -279,6 +329,9 @@ impl App {
         };
         let colors = self.colors();
         let info = &local.info;
+        if self.sync.active() {
+            return self.sync_box();
+        }
         let mut profiles: Vec<_> = self.prefs.visible(&info.profiles).collect();
         profiles.sort_by_key(|p| info.active != Some(p.id));
         let active = profiles.first().filter(|p| Some(p.id) == info.active);
@@ -293,7 +346,7 @@ impl App {
             )
         } else if self.local_only() {
             tr!("Включён режим просмотра", "Viewing local data only")
-        } else if active.is_none() {
+        } else if active.is_none() && !self.can_sync_all() {
             tr!(
                 "Войдите в видимый аккаунт Steam",
                 "Sign in to a visible Steam account"
@@ -304,6 +357,9 @@ impl App {
         let mut body =
             column![row![self.bold(status, 14.), gap(), self.refresh_button()].align_y(Center)]
                 .spacing(5);
+        if self.can_sync_all() || self.sync.stage.is_some() || self.sync.refreshing() {
+            body = body.push(self.sync_box());
+        }
         if !info.found && !local.scanning {
             body = body.push(self.guide_text(tr!("Установите и откройте Steam, затем нажмите «Обновить». Можно пропустить этот шаг и загрузить игры позже в настройках аккаунтов.",
                 "Install and open Steam, then select Refresh. You can also skip this step and import games later in Accounts.")));
@@ -326,6 +382,7 @@ impl App {
                 (false, true) => tr!("Игры загружены", "Imported"),
                 (false, false) => tr!("Ожидает входа", "Sign in to import"),
             };
+            let detail = self.sync_detail(id).unwrap_or(detail);
             let mut item = row![
                 icon("steam", 18., if active { WHITE } else { GRAY }),
                 self.hint(
@@ -338,7 +395,13 @@ impl App {
             ]
             .align_y(Center)
             .spacing(8);
-            if active && !self.local_only() && !local.importing && !local.scanning && !local.stale {
+            if active
+                && !self.local_only()
+                && !local.importing
+                && !local.scanning
+                && !local.stale
+                && !self.sync.refreshing()
+            {
                 let action = if imported {
                     tr!("Обновить", "Refresh")
                 } else {

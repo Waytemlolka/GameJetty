@@ -35,7 +35,7 @@ try {
     foreach ($path in $paths) {
         $item = Get-Item -LiteralPath $path -Force
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected filesystem link in source.' }
-        if ($path -cne 'LICENSE' -and $path -notmatch '\.(md|rs|ps1|yml|nsi|toml|txt|svg|rc)$') { continue }
+        if ($path -cne 'LICENSE' -and $path -notmatch '\.(md|rs|cs|ps1|yml|nsi|toml|txt|svg|rc)$') { continue }
         $contents = [IO.File]::ReadAllText($item.FullName)
         if ($contents -match '(?i)[a-z]:[\\/]users[\\/][^\\/\s]+[\\/]|-----BEGIN (RSA |OPENSSH )?PRIVATE KEY-----\r?\n|gh[pousr]_[a-z0-9]{36,}|github_pat_[a-z0-9_]{40,}|steamLoginSecure\s*=\s*[^;\s]+' -or
             ($path -match '\.md$' -and $contents -match '(?<!\d)7656119\d{10}(?!\d)')) {

@@ -4,6 +4,7 @@ mod i18n;
 mod releases;
 mod updates;
 use i18n::Language;
+use launch::autosync;
 mod activity;
 mod art;
 mod backup;
@@ -322,6 +323,11 @@ enum Msg {
 
     Refresh,
     Import(u64),
+    SyncAll,
+    StopSync,
+    SyncEvent(autosync::Event),
+    AutoImport(bool),
+    ActiveImported(u64, Result<usize, licenses::ImportError>),
     Imported(u64, Result<usize, licenses::ImportError>),
     Scanned(Arc<steam::Snapshot>),
     CopyFriendCode(u64),
@@ -470,6 +476,7 @@ struct App {
     selected: usize,
     copied_friend: Option<u64>,
     launch: Option<launch::Launch>,
+    sync: autosync::State,
     home_pending: bool,
     one_choice: Option<(u32, u64)>,
     quit_after_switch: bool,
@@ -594,6 +601,7 @@ impl App {
             selected: 0,
             copied_friend: None,
             launch: None,
+            sync: Default::default(),
             home_pending: false,
             one_choice: None,
             quit_after_switch: false,
@@ -614,6 +622,12 @@ impl App {
 }
 impl App {
     fn quit(&mut self) -> Task<Msg> {
+        if self.sync.active() {
+            self.quit_after_switch = true;
+            self.sync.cancel();
+            return Task::none();
+        }
+        self.sync.stop_refresh();
         // The switching worker may have already requested a normal Steam shutdown.
         // Keep it alive until it has either stopped safely or restarted the client.
         if self.launch.as_ref().is_some_and(|l| {
@@ -634,6 +648,36 @@ impl App {
         }
     }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if let Msg::ActiveImported(id, result) = msg {
+            return self.active_imported(id, result);
+        }
+        if let Msg::SyncEvent(event) = msg {
+            return self.sync_event(event);
+        }
+        if self.sync.active() {
+            match &msg {
+                Msg::Escape | Msg::StopSync | Msg::Show(Panel::Closed) => {
+                    self.sync.cancel();
+                    return Task::none();
+                }
+                Msg::Park(_)
+                | Msg::ParkReady(..)
+                | Msg::Quit
+                | Msg::Maximize
+                | Msg::Maximized(_)
+                | Msg::FrameReady(..)
+                | Msg::Opened(..)
+                | Msg::Moved(..)
+                | Msg::Resize(_)
+                | Msg::Notification(_)
+                | Msg::ReceivedArt(..)
+                | Msg::RequestArt(_)
+                | Msg::Transfers(..)
+                | Msg::GameEnded(..)
+                | Msg::Checked(_) => (),
+                _ => return Task::none(),
+            }
+        }
         if let Msg::LibraryAction(revision, action) = msg {
             return if revision == self.library_revision {
                 self.update(*action)
@@ -871,6 +915,7 @@ impl App {
                     | Msg::Home(_)
                     | Msg::Language(_)
                     | Msg::AutoUpdates(_)
+                    | Msg::AutoImport(_)
                     | Msg::Appearance(_)
                     | Msg::Typeface(_)
                     | Msg::Density(_)
@@ -1131,6 +1176,7 @@ impl App {
                 }
                 self.prefs.local_only = enabled;
                 if enabled {
+                    self.sync.stop_refresh();
                     self.keep_steam_open();
                     self.releases = releases::Releases::default();
                 }
@@ -1178,8 +1224,18 @@ impl App {
                 self.prefs.list = false;
                 reset = true;
             }
+            Msg::SyncAll => return self.sync_all(),
+            Msg::StopSync => (),
+            Msg::SyncEvent(_) | Msg::ActiveImported(..) => unreachable!(),
+            Msg::AutoImport(on) => {
+                self.prefs.auto_import = on;
+                if !on {
+                    self.sync.stop_refresh();
+                }
+            }
             Msg::Import(id) => {
                 if let Some(local) = &mut self.local
+                    && !self.sync.refreshing()
                     && !local.scanning
                     && !local.importing
                     && local.info.active == Some(id)
@@ -1188,6 +1244,9 @@ impl App {
                 {
                     local.importing = true;
                     local.notice = None;
+                    self.sync.stage = None;
+                    self.sync.results.clear();
+                    self.sync.checked.insert(id);
                     return Task::perform(async move { licenses::sync(id) }, move |r| {
                         Msg::Imported(id, r)
                     });
@@ -1246,6 +1305,7 @@ impl App {
                     if changed && self.window.is_none() {
                         self.refresh_tray()
                     }
+                    return self.refresh_active();
                 }
             }
             Msg::SwitchAccount(id) => return self.begin_switch(id),
@@ -1263,6 +1323,8 @@ impl App {
             Msg::Hide(id) => {
                 self.one_choice = None;
                 if self.profile(id).is_some() {
+                    self.sync.stop_refresh();
+                    self.sync.forget(id);
                     self.prefs.toggle(id);
                     self.changes.forget(id);
                     self.apply_visibility();
@@ -1363,6 +1425,7 @@ impl App {
                         }
                         self.motion.reset();
                         return Task::batch([
+                            self.refresh_active(),
                             self.wake_downloads(),
                             operation::snap_to("games", operation::RelativeOffset::START),
                         ]);
