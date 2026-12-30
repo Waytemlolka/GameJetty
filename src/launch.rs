@@ -3,7 +3,7 @@
 //! Switching and submitting the AppID are separate, cancellable steps.
 #[path = "tray.rs"]
 mod tray;
-use crate::{App, Msg, Panel, activity, steam};
+use crate::{App, Msg, Panel, activity, steam, transfers};
 use iced::Task;
 use std::{
     path::{Path, PathBuf},
@@ -22,6 +22,9 @@ use winreg::{
 type Result<T> = std::result::Result<T, &'static str>;
 const FAILED: &str = "Не удалось открыть Steam. Запустите клиент вручную и повторите.";
 const BUSY: &str = "В Steam запущена игра или программа. Завершите её и повторите переключение.";
+const TRANSFER_BUSY: &str = "Steam занят. Проверьте раздел «Загрузки» и дождитесь завершения операции перед сменой аккаунта.";
+const TRANSFER_UNKNOWN: &str =
+    "Не удалось проверить загрузки Steam. Проверьте папки библиотек или смените аккаунт вручную.";
 const CHANGED: &str =
     "В Steam открыт другой аккаунт. Действие отменено. Проверьте выбранный профиль.";
 const NO_ACCESS: &str =
@@ -41,6 +44,14 @@ pub(crate) fn message(error: &'static str) -> &'static str {
         BUSY => crate::tr!(
             BUSY,
             "A game or app is running in Steam. Close it before switching accounts."
+        ),
+        TRANSFER_BUSY => crate::tr!(
+            TRANSFER_BUSY,
+            "Steam is busy. Check Downloads and wait for the operation to finish before switching accounts."
+        ),
+        TRANSFER_UNKNOWN => crate::tr!(
+            TRANSFER_UNKNOWN,
+            "Couldn’t check Steam downloads. Check your library folders or switch accounts manually."
         ),
         CHANGED => crate::tr!(
             CHANGED,
@@ -288,6 +299,21 @@ fn start_client(root: &Path, selector: Option<&str>, tray: bool) -> Result<()> {
     }
     Ok(())
 }
+// The background monitor may be idle when Steam starts a download externally.
+// Refresh from disk only on the worker that is about to restart the client.
+fn check_transfers(root: &Path) -> Result<()> {
+    let mut info = steam::Info::default();
+    let mut monitor = transfers::Monitor::default();
+    monitor.poll(&steam::folders(root, &mut info));
+    if transfers::active(&monitor.items) {
+        return Err(TRANSFER_BUSY);
+    }
+    if info.problems != 0 || !monitor.fully_read() {
+        return Err(TRANSFER_UNKNOWN);
+    }
+    Ok(())
+}
+
 fn switch(req: &Request) -> Result<Phase> {
     let root = checked_root(req)?;
     let running = activity::client_running()?;
@@ -307,6 +333,7 @@ fn switch(req: &Request) -> Result<Phase> {
             if selector.is_none() {
                 return Ok(Phase::Waiting);
             }
+            check_transfers(&root)?;
             if activity::busy()? {
                 return Err(BUSY);
             }
@@ -334,9 +361,9 @@ fn switch(req: &Request) -> Result<Phase> {
                 return Err(CANCELLED);
             }
         }
-        Switch::Start => {}
+        Switch::Start => req.check()?,
     }
-    req.check()?;
+    // After shutdown, even a late cancellation must not leave Steam closed.
     start_client(&root, selector.as_deref(), req.tray)?;
     Ok(Phase::Waiting)
 }
@@ -572,6 +599,12 @@ impl App {
         }
         let phase = if matches!(phase, Phase::Switching | Phase::Checking) && !self.permitted(l) {
             Phase::Failed(NO_ACCESS)
+        } else if phase == Phase::Switching
+            && l.original.is_some_and(|id| id != l.user)
+            && (!self.downloads.waiting.is_empty() || transfers::active(&self.downloads.items))
+        {
+            // A submitted storage command can precede its first manifest update.
+            Phase::Failed(TRANSFER_BUSY)
         } else {
             phase
         };
@@ -822,6 +855,90 @@ mod tests {
         });
         app.local = Some(local);
         app
+    }
+
+    #[test]
+    fn quit_waits_for_the_matching_switch_worker_and_cancels_the_game() {
+        for exit in [
+            Msg::Quit,
+            Msg::Notification(crate::notification::Event::Exit),
+        ] {
+            let mut app = fixture();
+            app.local.as_mut().unwrap().info.active = Some(3);
+            let _ = app.begin_play(app.db.games[0].id, 2);
+            let _ = app.confirm_play();
+            let gate = app.launch.as_ref().unwrap().gate.clone();
+            assert_eq!(app.launch.as_ref().unwrap().phase, Phase::Switching);
+            let _ = app.update(exit);
+            assert!(app.quit_after_switch);
+            assert_eq!(gate.load(Ordering::SeqCst), CANCEL);
+            assert_eq!(app.launch.as_ref().unwrap().phase, Phase::Cancelling);
+            let _ = app.update(Msg::LaunchPhase(Phase::Waiting, request().gate));
+            assert!(app.launch.is_some());
+            let _ = app.update(Msg::LaunchPhase(Phase::Waiting, gate));
+            assert!(app.launch.is_none());
+        }
+    }
+
+    #[test]
+    fn another_game_transfer_blocks_restart_but_not_current_user_play() {
+        let mut app = fixture();
+        let id = app.db.games[0].id;
+        app.storage_sent(app.db.games[1].id, Action::Install, true, Some(2));
+        let _ = app.begin_play(id, 2);
+        assert_eq!(app.launch.as_ref().unwrap().phase, Phase::Checking);
+        let _ = app.cancel_play();
+
+        app.local.as_mut().unwrap().info.active = Some(3);
+        let check_blocked = |app: &mut App| {
+            let _ = app.begin_play(id, 2);
+            assert_eq!(app.launch.as_ref().unwrap().phase, Phase::Confirm);
+            let _ = app.confirm_play();
+            assert_eq!(
+                app.launch.as_ref().unwrap().phase,
+                Phase::Failed(TRANSFER_BUSY)
+            );
+            let _ = app.cancel_play();
+        };
+        check_blocked(&mut app);
+        app.downloads.waiting.clear();
+        app.downloads.demo();
+        check_blocked(&mut app);
+        app.downloads.items.clear();
+        let _ = app.begin_play(id, 2);
+        let _ = app.confirm_play();
+        assert_eq!(app.launch.as_ref().unwrap().phase, Phase::Switching);
+    }
+
+    #[test]
+    fn restart_rechecks_external_steam_work_and_incomplete_reads() {
+        let root = std::env::temp_dir().join(format!("gj-restart-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let apps = root.join("steamapps");
+        let manifest = apps.join("appmanifest_702.acf");
+        assert_eq!(check_transfers(&root), Err(TRANSFER_UNKNOWN));
+        std::fs::create_dir(&apps).unwrap();
+        assert_eq!(check_transfers(&root), Ok(()));
+        let write = |flags: u32| {
+            std::fs::write(
+                &manifest,
+                format!(r#""AppState" {{ "appid" "702" "StateFlags" "{flags}" }}"#),
+            )
+            .unwrap();
+        };
+        for flags in [1 << 20, 1 << 17, 1 << 19, 1 << 21, 2048] {
+            write(flags);
+            assert_eq!(check_transfers(&root), Err(TRANSFER_BUSY));
+        }
+        for flags in [512, 8, 1] {
+            write(flags);
+            assert_eq!(check_transfers(&root), Ok(()));
+        }
+        std::fs::write(&manifest, "incomplete").unwrap();
+        assert_eq!(check_transfers(&root), Err(TRANSFER_UNKNOWN));
+        std::fs::remove_file(manifest).unwrap();
+        std::fs::remove_dir(apps).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

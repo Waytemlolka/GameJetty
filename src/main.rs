@@ -45,7 +45,9 @@ fn friend_code(id: u64) -> Option<u32> {
 }
 
 fn render(app: &App, _: window::Id) -> iced::Element<'_, Msg> {
-    app.view()
+    // Only clicks that refer to positions in the library need a snapshot check.
+    let revision = app.library_revision;
+    app.view().map(move |msg| msg.bind_revision(revision))
 }
 
 static LOCAL_RENDERER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -286,6 +288,7 @@ enum Msg {
     ConfirmPlay,
     LaunchPhase(launch::Phase, Arc<std::sync::atomic::AtomicU8>),
     CancelPlay,
+    LibraryAction(u64, Box<Msg>),
     Select(usize),
     Star(u32),
     Owner(usize, usize),
@@ -294,6 +297,32 @@ enum Msg {
     RemoveCollection(usize),
     Draft(String),
     Create(Option<usize>),
+}
+impl Msg {
+    fn game_index(&self) -> Option<usize> {
+        match *self {
+            Self::Select(i)
+            | Self::Owner(i, _)
+            | Self::Choose(i, _)
+            | Self::Create(Some(i))
+            | Self::Show(
+                Panel::Details(i)
+                | Panel::Groups(i)
+                | Panel::Pick(i)
+                | Panel::New(Some(i))
+                | Panel::Demo(i),
+            ) => Some(i),
+            _ => None,
+        }
+    }
+
+    fn bind_revision(self, revision: u64) -> Self {
+        if self.game_index().is_some() || matches!(self, Self::Filter(Filter::Account(_))) {
+            Self::LibraryAction(revision, Box::new(self))
+        } else {
+            self
+        }
+    }
 }
 // iced debug events may include typed text, file paths and profile identifiers.
 impl std::fmt::Debug for Msg {
@@ -362,6 +391,8 @@ struct App {
     selected: usize,
     copied_friend: Option<u64>,
     launch: Option<launch::Launch>,
+    quit_after_switch: bool,
+    library_revision: u64,
     downloads: downloads::Downloads,
     prefs: settings::Settings,
     file: Option<std::path::PathBuf>,
@@ -463,6 +494,8 @@ impl App {
             selected: 0,
             copied_friend: None,
             launch: None,
+            quit_after_switch: false,
+            library_revision: 0,
             downloads: downloads::Downloads::default(),
             prefs: settings::Settings::default(),
             file: None,
@@ -475,7 +508,34 @@ impl App {
     }
 }
 impl App {
+    fn quit(&mut self) -> Task<Msg> {
+        // The switching worker may have already requested a normal Steam shutdown.
+        // Keep it alive until it has either stopped safely or restarted the client.
+        if self.launch.as_ref().is_some_and(|l| {
+            matches!(
+                l.phase,
+                launch::Phase::Switching | launch::Phase::Cancelling
+            )
+        }) {
+            self.quit_after_switch = true;
+            return self.cancel_play();
+        }
+        iced::exit()
+    }
+
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if let Msg::LibraryAction(revision, action) = msg {
+            return if revision == self.library_revision {
+                self.update(*action)
+            } else {
+                Task::none()
+            };
+        }
+        if let Some(i) = msg.game_index()
+            && (i >= self.db.games.len() || !self.db.visible(i))
+        {
+            return Task::none();
+        }
         if self.local_only()
             && matches!(
                 msg,
@@ -659,7 +719,7 @@ impl App {
                 }
             }
             Msg::Maximized(value) => self.maximized = value,
-            Msg::Quit => return iced::exit(),
+            Msg::Quit => return self.quit(),
             Msg::Menu(tab) => {
                 if self.panel != Panel::Closed {
                     return self.update(Msg::Escape);
@@ -889,15 +949,7 @@ impl App {
                 }
                 if let Some(local) = &mut self.local {
                     local.scanning = false;
-                    local.stale = local.info.found
-                        && (!data.info.found
-                            || data.info.folders.is_empty()
-                            || (data.info.problems > 0
-                                && self
-                                    .db
-                                    .games
-                                    .iter()
-                                    .any(|old| !data.games.iter().any(|g| g.id == old.id))));
+                    local.stale = local.info.found && data.is_incomplete_for(&self.db.games);
                     if !local.stale {
                         self.art.clear();
                         let account = if let Filter::Account(a) = self.db.filter {
@@ -928,6 +980,7 @@ impl App {
                             Panel::Details(i) => self.db.games.get(i).map(|g| g.id),
                             _ => None,
                         };
+                        self.library_revision = self.library_revision.wrapping_add(1);
                         self.db.refresh(data.games.clone());
                         self.relocalize_library();
                         self.apply_visibility();
@@ -1100,6 +1153,7 @@ impl App {
             | Msg::Browse(_)
             | Msg::Transfers(..)
             | Msg::OpenedDownloads(_)
+            | Msg::LibraryAction(..)
             | Msg::DismissStarted(_) => unreachable!(),
             Msg::ForgetWaiting(id) => {
                 self.downloads.waiting.remove(&id);
@@ -1125,6 +1179,10 @@ impl App {
                     .as_ref()
                     .is_some_and(|l| Arc::ptr_eq(&l.gate, &gate))
                 {
+                    if self.quit_after_switch {
+                        self.launch = None;
+                        return iced::exit();
+                    }
                     return self.next_phase(phase);
                 }
             }
@@ -1493,6 +1551,38 @@ mod tests {
         let _ = app.update(Msg::MenuKey(Named::Enter));
         assert_eq!(app.panel, Panel::Options);
         assert!(app.menu.is_none());
+    }
+    #[test]
+    fn old_click_cannot_select_another_game_after_a_reorder() {
+        let mut app = App::default();
+        let click = Msg::Select(1).bind_revision(app.library_revision);
+        app.db.games.swap(1, 2);
+        app.library_revision += 1;
+        let _ = app.update(click);
+        assert_eq!(app.panel, Panel::Closed);
+        let _ = app.update(Msg::Select(1).bind_revision(app.library_revision));
+        assert_eq!(app.panel, Panel::Details(1));
+    }
+
+    #[test]
+    fn stale_card_clicks_cannot_reopen_removed_games() {
+        let mut app = App::default();
+        let i = app.db.games.len() - 1;
+        app.db.games.pop();
+        for msg in [
+            Msg::Select(i),
+            Msg::Show(Panel::Details(i)),
+            Msg::Show(Panel::Pick(i)),
+            Msg::Show(Panel::Groups(i)),
+            Msg::Show(Panel::Demo(i)),
+            Msg::Show(Panel::New(Some(i))),
+            Msg::Owner(i, 1),
+            Msg::Choose(i, 2),
+        ] {
+            let _ = app.update(msg);
+            assert_eq!(app.panel, Panel::Closed);
+            let _ = app.view();
+        }
     }
     #[test]
     fn change_owner_and_return_to_library() {

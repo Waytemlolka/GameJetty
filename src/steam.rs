@@ -23,6 +23,7 @@ pub struct Info {
     unnamed: BTreeSet<u64>,
     pub folders: Vec<PathBuf>,
     pub problems: usize,
+    catalog_warnings: usize,
     pub checks: BTreeMap<u64, Comparison>,
     pub reports: BTreeMap<u64, crate::licenses::Report>,
     pub archives: BTreeMap<u64, crate::licenses::Report>,
@@ -32,6 +33,20 @@ pub struct Info {
 pub struct Snapshot {
     pub info: Info,
     pub games: Vec<Game>,
+}
+impl Snapshot {
+    pub(crate) fn is_incomplete_for(&self, previous: &[Game]) -> bool {
+        if !self.info.found || self.info.folders.is_empty() {
+            return true;
+        }
+        // A missing catalog entry still produces a game with its AppID. It
+        // cannot explain another AppID disappearing after a valid uninstall.
+        if self.info.problems <= self.info.catalog_warnings {
+            return false;
+        }
+        let current: BTreeSet<_> = self.games.iter().map(|g| g.id).collect();
+        previous.iter().any(|g| !current.contains(&g.id))
+    }
 }
 // Don't dump user identifiers, artwork or library paths in message traces.
 impl std::fmt::Debug for Snapshot {
@@ -196,10 +211,20 @@ pub(crate) fn field<'a>(obj: &'a Obj<'_>, key: &str) -> Option<&'a str> {
         .first()?
         .get_str()
 }
-pub fn played(root: &Path, id: u64) -> std::collections::BTreeSet<u32> {
+#[derive(Default)]
+pub(crate) struct PlayHistory {
+    pub games: BTreeSet<u32>,
+    pub incomplete: bool,
+}
+
+pub(crate) fn played(root: &Path, id: u64) -> PlayHistory {
     let path = root.join(format!("userdata/{}/config/localconfig.vdf", id as u32));
+    let mut history = PlayHistory {
+        incomplete: true,
+        ..Default::default()
+    };
     let Some(data) = read_obj(&path, "UserLocalConfigStore") else {
-        return Default::default();
+        return history;
     };
     let mut obj = &data;
     for name in ["Software", "Valve", "Steam", "apps"] {
@@ -208,24 +233,31 @@ pub fn played(root: &Path, id: u64) -> std::collections::BTreeSet<u32> {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .and_then(|(_, v)| v.first()?.get_obj())
         else {
-            return Default::default();
+            return history;
         };
         obj = child;
     }
-    obj.iter()
-        .filter_map(|(id, v)| {
-            let app = v.first()?.get_obj()?;
-            ["Playtime", "LastPlayed"]
-                .iter()
-                .any(|key| {
-                    field(app, key)
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .is_some_and(|n| n > 0)
-                })
-                .then(|| id.parse().ok())
-                .flatten()
-        })
-        .collect()
+    history.incomplete = false;
+    for (id, values) in obj.iter() {
+        let Ok(id) = id.parse::<u32>() else { continue };
+        let Some(app) = values.first().and_then(Value::get_obj) else {
+            history.incomplete = true;
+            continue;
+        };
+        for key in ["Playtime", "LastPlayed"] {
+            if let Some(value) = field(app, key) {
+                match value.parse::<u64>() {
+                    Ok(0) => (),
+                    Ok(_) => {
+                        history.games.insert(id);
+                        break;
+                    }
+                    Err(_) => history.incomplete = true,
+                }
+            }
+        }
+    }
+    history
 }
 fn unnamed_profile(id: u64) -> String {
     crate::tr_format!("Профиль •{:04}", "Profile •{:04}", id % 10000)
@@ -266,7 +298,7 @@ fn profiles(root: &Path, info: &mut Info) {
         info.profiles.push(Profile { id, name });
     }
 }
-fn folders(root: &Path, info: &mut Info) -> Vec<PathBuf> {
+pub(crate) fn folders(root: &Path, info: &mut Info) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_owned()];
     let file = root.join("steamapps/libraryfolders.vdf");
     let file = if file.is_file() {
@@ -669,6 +701,7 @@ fn add_licenses(
             let kind = meta.map_or(0, |m| m.kind);
             if kind == 0 {
                 info.problems += 1;
+                info.catalog_warnings += 1;
             }
             let g = games.entry(id).or_insert_with(|| Game {
                 id,

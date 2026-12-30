@@ -3,8 +3,10 @@
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::{
     cell::{Cell, OnceCell},
+    ffi::OsString,
     hash::{DefaultHasher, Hash, Hasher},
     mem::{size_of, zeroed},
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::mpsc::sync_channel,
     thread,
@@ -99,25 +101,43 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn key() -> String {
+    let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    key_for(
+        data.as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &std::env::args_os().skip(1).collect::<Vec<_>>(),
+    )
+}
+
+fn key_for(data: Option<&Path>, exe: Option<&Path>, args: &[OsString]) -> String {
     let mut h = DefaultHasher::new();
-    std::env::current_exe().ok().hash(&mut h);
-    std::env::var_os("LOCALAPPDATA").hash(&mut h);
-    // Test copies and the offline demo must never control the real window.
-    for a in std::env::args_os().skip(1).filter(|a| {
-        matches!(
-            a.to_str(),
-            Some("--inspect-library" | "--demo" | "--games=300" | "--games=1000" | "--measure")
-        )
-    }) {
-        a.hash(&mut h);
+    // Installed and portable copies share all writable files under LocalAppData.
+    // Match App::start: sample sizes and measurement flags alone still open real data.
+    data.map(|dir| PathBuf::from(dir.to_string_lossy().to_lowercase()))
+        .hash(&mut h);
+    #[cfg(test)]
+    std::process::id().hash(&mut h);
+    if args.iter().any(|a| a == "--demo") {
+        "demo".hash(&mut h);
+        exe.hash(&mut h);
+        args.iter()
+            .find(|a| matches!(a.to_str(), Some("--games=300" | "--games=1000")))
+            .hash(&mut h);
+        args.iter().any(|a| a == "--measure").hash(&mut h);
+    } else if args.iter().any(|a| a == "--inspect-library") {
+        "inspect".hash(&mut h);
+        exe.hash(&mut h);
     }
     format!("GameJetty.Tray.{:016x}", h.finish())
 }
 
 pub fn connect() -> Instance {
+    connect_with_key(key())
+}
+
+fn connect_with_key(name: String) -> Instance {
     let (events, input) = mpsc::unbounded();
     let (ready, result) = sync_channel(1);
-    let name = key();
     let worker = thread::Builder::new()
         .name("gj-notification".into())
         .spawn(move || {
@@ -134,12 +154,14 @@ pub fn connect() -> Instance {
                     for _ in 0..40 {
                         let old = FindWindowW(class.as_ptr(), null());
                         if !old.is_null() && PostMessageW(old, WAKE, 0, 0) != 0 {
-                            let _ = ready.send(0usize);
                             break;
                         }
                         thread::sleep(Duration::from_millis(25));
                     }
                     CloseHandle(mutex);
+                    // Even when the first window cannot be woken, its mutex
+                    // forbids starting a second writer via the tray fallback.
+                    let _ = ready.send(0usize);
                     return;
                 }
                 let module = GetModuleHandleW(null());
@@ -340,6 +362,61 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::RECT;
+
+    #[test]
+    fn writers_share_the_data_key_but_read_only_modes_are_isolated() {
+        let installed = Some(Path::new(r"C:\Programs\GameJetty.exe"));
+        let portable = Some(Path::new(r"D:\Portable\GameJetty.exe"));
+        let data = Some(Path::new(r"C:\Local\Data"));
+        let normal = key_for(data, installed, &[]);
+        assert_eq!(
+            normal,
+            key_for(Some(Path::new("c:/local/data/")), portable, &[])
+        );
+        assert_ne!(
+            normal,
+            key_for(Some(Path::new(r"C:\Other")), installed, &[])
+        );
+        for flag in [
+            "--welcome",
+            "--measure",
+            "--games=300",
+            "--games=1000",
+            "--downloads",
+        ] {
+            assert_eq!(normal, key_for(data, portable, &[flag.into()]));
+        }
+        let inspect = key_for(data, installed, &["--inspect-library".into()]);
+        let demo = key_for(data, installed, &["--demo".into()]);
+        assert_ne!(normal, inspect);
+        assert_ne!(normal, demo);
+        assert_ne!(demo, inspect);
+        assert_ne!(
+            demo,
+            key_for(data, installed, &["--demo".into(), "--games=300".into()])
+        );
+        assert_ne!(
+            key_for(data, installed, &["--demo".into(), "--games=300".into()]),
+            key_for(
+                data,
+                installed,
+                &["--demo".into(), "--games=300".into(), "--measure".into()]
+            )
+        );
+    }
+
+    #[test]
+    fn occupied_mutex_without_window_still_stops_the_second_writer() {
+        let name = format!("GameJetty.Test.NoWindow.{}", std::process::id());
+        let lock = wide(&format!("Local\\{name}"));
+        // SAFETY: this test owns a process-specific mutex with no associated HWND.
+        let mutex = unsafe { CreateMutexW(null(), 0, lock.as_ptr()) };
+        assert!(!mutex.is_null());
+        let second = connect_with_key(name);
+        // SAFETY: only the handle returned above is closed here.
+        unsafe { CloseHandle(mutex) };
+        assert!(matches!(second, Instance::Activated));
+    }
 
     fn registered(bridge: &Bridge) -> bool {
         // SAFETY: this test queries only our own hidden window and icon.

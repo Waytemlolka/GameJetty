@@ -146,7 +146,7 @@ impl App {
     }
     pub fn native_event(&mut self, event: notification::Event) -> Task<Msg> {
         match event {
-            notification::Event::Exit => iced::exit(),
+            notification::Event::Exit => self.quit(),
             notification::Event::Restore => {
                 if self.window.is_none() {
                     self.desktop.restoring = true;
@@ -226,7 +226,7 @@ impl App {
         self.dropdown = None;
         self.cursor = None;
         match self.destination(reason, self.desktop.bridge.is_some()) {
-            Destination::Exit => iced::exit(),
+            Destination::Exit => self.quit(),
             Destination::Keep => Task::none(),
             Destination::Taskbar => {
                 if self.desktop.measuring {

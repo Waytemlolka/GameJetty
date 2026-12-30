@@ -91,6 +91,76 @@ fn missing_steam_and_empty_library_are_distinct() {
     assert_eq!(data.info.folders.len(), 1);
 }
 #[test]
+fn history_distinguishes_empty_apps_from_read_errors_and_keeps_good_records() {
+    let f = Fixture::new();
+    let path = "userdata/111/config/localconfig.vdf";
+    let history = || played(&f.0, steam_id(111).unwrap());
+    assert!(history().incomplete);
+    for bad in ["broken", r#""UserLocalConfigStore" {}"#] {
+        f.put(path, bad);
+        assert!(history().incomplete);
+    }
+    let write = |apps: &str| {
+        f.put(path, &format!(
+            r#""UserLocalConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "apps" {{ {apps} }} }} }} }} }}"#
+        ));
+    };
+    write("");
+    let empty = history();
+    assert!(!empty.incomplete && empty.games.is_empty());
+    write(r#""10" { "Playtime" "2" } "20" { "LastPlayed" "0" } "30" { "LastPlayed" "4" }"#);
+    let complete = history();
+    assert!(!complete.incomplete);
+    assert_eq!(complete.games, BTreeSet::from([10, 30]));
+    write(r#""10" { "Playtime" "broken" } "20" { "LastPlayed" "3" }"#);
+    let partial = history();
+    assert!(partial.incomplete);
+    assert_eq!(partial.games, BTreeSet::from([20]));
+}
+
+#[test]
+fn catalog_warning_allows_uninstall_but_read_failures_protect_the_previous_library() {
+    use crate::licenses::{Access, Report};
+    let f = Fixture::new();
+    f.put(
+        "config/loginusers.vdf",
+        r#""users" { "76561198000000001" { "PersonaName" "Test" } }"#,
+    );
+    let snapshot = || {
+        let mut state = scan(Some(f.0.clone()));
+        // No appinfo cache. The license still supplies a valid AppID.
+        add_licenses(&f.0, &mut state, |_| {
+            let mut r = Report::default();
+            r.games.insert(
+                20,
+                Access {
+                    own: true,
+                    ..Default::default()
+                },
+            );
+            Some(r)
+        });
+        state
+    };
+    f.install(".", 10, 4);
+    let previous = snapshot();
+    fs::remove_file(f.0.join("steamapps/appmanifest_10.acf")).unwrap();
+    f.install(".", 30, 4);
+    let current = snapshot();
+    assert_eq!(current.info.problems, 1);
+    assert!(!current.is_incomplete_for(&previous.games));
+    assert_eq!(
+        current.games.iter().map(|g| g.id).collect::<Vec<_>>(),
+        [30, 20]
+    );
+    f.put("steamapps/appmanifest_10.acf", "broken");
+    let damaged = snapshot();
+    assert!(damaged.is_incomplete_for(&previous.games));
+    assert!(!damaged.is_incomplete_for(&current.games));
+    assert!(scan(None).is_incomplete_for(&current.games));
+}
+
+#[test]
 fn broken_metadata_and_stale_paths_are_skipped() {
     let f = Fixture::new();
     f.install(".", 10, 4);

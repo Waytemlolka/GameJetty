@@ -61,9 +61,15 @@ pub(crate) fn load_file(file: &Path) -> Option<Report> {
         .as_secs();
     Some(report)
 }
-fn save(id: u64, data: &Report) -> Option<()> {
-    let path = path(id)?;
-    crate::storage::save(&path, data).ok()
+fn save(file: &Path, report: &Report) -> Result<usize, ImportError> {
+    if report.unresolved > 0 && file.try_exists().map_err(|_| ImportError::Save)? {
+        let old = load_file(file).ok_or(ImportError::Incomplete)?;
+        if old.games.keys().any(|a| !report.games.contains_key(a)) {
+            return Err(ImportError::Incomplete);
+        }
+    }
+    crate::storage::save(file, report).map_err(|_| ImportError::Save)?;
+    Ok(report.games.len())
 }
 fn lines(log: &str) -> Option<String> {
     let mut out = String::new();
@@ -93,7 +99,7 @@ fn parse(
     log: &str,
     packages: &[u8],
     catalog: &BTreeMap<u32, catalog::Entry>,
-    played: &BTreeSet<u32>,
+    played: &steam::PlayHistory,
 ) -> Option<Report> {
     let text = lines(log)?;
     let mut result = Report::default();
@@ -137,12 +143,15 @@ fn parse(
             ids = catalog::expand(packages, package, &ids, total)?
         }
         if package == 0 {
-            common = true
+            common = true;
+            // A missing history file and a genuinely empty history have
+            // different implications when replacing a saved profile.
+            result.unresolved += usize::from(played.incomplete);
         }
         for id in ids {
             // The common subscription includes free games never added to
             // this profile. Use play history only to limit that subscription.
-            if (package == 0 && !played.contains(&id)) || matches!(id, 480 | 228980) {
+            if (package == 0 && !played.games.contains(&id)) || matches!(id, 480 | 228980) {
                 continue;
             }
             let Some(entry) = catalog.get(&id) else {
@@ -222,13 +231,7 @@ pub fn sync(id: u64) -> Result<usize, ImportError> {
         if steam::active_user() != Some(id) {
             return Err(changed);
         }
-        if result.unresolved > 0
-            && load(id).is_some_and(|old| old.games.keys().any(|a| !result.games.contains_key(a)))
-        {
-            return Err(failed);
-        }
-        save(id, &result).ok_or(ImportError::Save)?;
-        return Ok(result.games.len());
+        return save(&path(id).ok_or(ImportError::Save)?, &result);
     }
     Err(failed)
 }
@@ -272,7 +275,11 @@ mod tests {
             + &borrowed(4, 120, &[3, 4, 5, 6])
             + &borrowed(4, 120, &[3])
             + &borrowed(4, 121, &[3]);
-        let report = parse(&text, &[], &catalog, &BTreeSet::from([1])).unwrap();
+        let played = steam::PlayHistory {
+            games: BTreeSet::from([1]),
+            incomplete: false,
+        };
+        let report = parse(&text, &[], &catalog, &played).unwrap();
         assert_eq!(
             report.games.keys().copied().collect::<Vec<_>>(),
             [1, 3, 4, 5]
@@ -307,6 +314,50 @@ mod tests {
         assert!(!next.games.contains_key(&5));
         assert!(!serde_json::to_string(&report).unwrap().contains("120"));
     }
+    #[test]
+    fn incomplete_history_cannot_replace_a_more_complete_profile() {
+        let file = std::env::temp_dir().join(format!(
+            "gamejetty-history-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        assert!(!file.exists());
+        let catalog = [10, 20]
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    catalog::Entry {
+                        name: "Game".into(),
+                        kind: 1,
+                        excluded: false,
+                        installed_only: false,
+                    },
+                )
+            })
+            .collect();
+        let text = HEADER.to_owned() + &block(0, "Active", &[10]) + &block(1, "Active", &[20]);
+        let read = |history| parse(&text, &[], &catalog, &history).unwrap();
+        let full = read(steam::PlayHistory {
+            games: BTreeSet::from([10]),
+            incomplete: false,
+        });
+        assert_eq!(save(&file, &full), Ok(2));
+        let original = fs::read(&file).unwrap();
+        let partial = read(steam::PlayHistory {
+            incomplete: true,
+            ..Default::default()
+        });
+        assert!(partial.games[&20].own);
+        assert!(!partial.games.contains_key(&10));
+        assert_eq!(save(&file, &partial), Err(ImportError::Incomplete));
+        assert_eq!(fs::read(&file).unwrap(), original);
+        let empty_history = read(steam::PlayHistory::default());
+        assert_eq!(save(&file, &empty_history), Ok(1));
+        assert!(load_file(&file).unwrap().games[&20].own);
+        fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn reject_old_mixed_truncated_or_incomplete_responses() {
         let base = HEADER.to_owned() + &block(0, "Active", &[1]);

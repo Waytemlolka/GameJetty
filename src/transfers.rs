@@ -50,6 +50,13 @@ pub struct Transfer {
     pub eta: Option<u64>,
 }
 
+/// Paused and queued jobs can stay in Steam for days without any work in progress.
+pub(crate) fn active(items: &[Transfer]) -> bool {
+    items
+        .iter()
+        .any(|t| !matches!(t.phase, Phase::Paused | Phase::Queued))
+}
+
 #[derive(Clone, Debug)]
 struct Sample {
     changed: Instant,
@@ -254,6 +261,10 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    pub(crate) fn fully_read(&self) -> bool {
+        self.complete && !self.files.values().any(|s| matches!(s, Seen::Unreadable))
+    }
+
     // The existing metadata cache already invalidates changed manifests.
     // Carry the latest play time without scanning the library a second time.
     pub fn played(&self, id: u32) -> Option<u64> {
@@ -492,6 +503,8 @@ mod tests {
         assert_eq!(m.installed(10), None);
         write(STARTED, 1);
         m.poll_at(&roots, at(0));
+        assert!(m.fully_read());
+        assert!(active(&m.items));
         assert_eq!(m.installed(10), Some(true));
         assert_eq!(m.installed(20), None);
         assert_eq!(m.items[0].speed, None);
@@ -502,12 +515,14 @@ mod tests {
         write(PAUSED | STARTED, 301);
         m.poll_at(&roots, at(4));
         assert_eq!(m.items[0].phase, Phase::Paused);
+        assert!(!active(&m.items));
         assert_eq!(m.items[0].speed, None);
         write(DOWNLOADING, 501);
         m.poll_at(&roots, at(6));
         assert_eq!(m.items[0].speed, None);
         write(STAGING, 1001);
         m.poll_at(&roots, at(7));
+        assert!(active(&m.items));
         assert_eq!((m.items[0].done, m.items[0].total), (40, Some(5000)));
         assert_eq!(m.items[0].eta, None);
         write(INSTALLED, 1001);
@@ -516,6 +531,7 @@ mod tests {
         assert!(m.items.is_empty());
         write(REMOVING, 1001);
         m.poll(&roots);
+        assert!(active(&m.items));
         assert_eq!(m.installed(20), None);
         fs::remove_file(&second).unwrap();
         m.poll(&roots);
@@ -528,10 +544,12 @@ mod tests {
         ] {
             fs::write(&second, bad).unwrap();
             m.poll(&roots);
+            assert!(!m.fully_read());
             assert_eq!(m.installed(20), None);
             assert_eq!(m.installed(10), Some(true));
         }
         m.poll(&[temp.join("unavailable")]);
+        assert!(!m.fully_read());
         assert_eq!(m.installed(20), None);
         assert_eq!(m.installed(100), None);
         fs::remove_dir_all(&temp).unwrap();
