@@ -1,0 +1,250 @@
+name: Clean installation of GameJetty 1.0.2
+on:
+  push:
+    branches: [test/clean-install-1.0.2]
+
+permissions: {}
+jobs:
+  install:
+    if: github.repository == 'Waytemlolka/GameJetty' && github.ref == 'refs/heads/test/clean-install-1.0.2'
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [direct, assistant]
+    runs-on: windows-2025
+    timeout-minutes: 7
+    # GitHub requires push access to list drafts. Expose the token only to
+    # release GETs. No checkout, third-party actions or artifact uploads.
+    permissions:
+      contents: write
+    env:
+      ROUTE: ${{ matrix.route }}
+      SETUP_SHA256: 'E11BAE9D1ACAD77A640957B90D0A5DB3F2C63A6E5FB1636A00B6045FDE95BC57'
+      HELPER_SHA256: 'A72618E04B59A1DB9C90B6121D11D418AEAFE18092693A2D0918ECC2CA14985E'
+      EXE_SHA256: '1AA878AE5DD9D2DEDC8828EC050796363CF6078CD39D7AB69BCDC1D3F39E301E'
+    steps:
+      - name: Fetch the exact draft installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if (Get-ChildItem -Force) { throw 'Expected an empty workspace' }
+          $api = 'https://api.github.com/repos/Waytemlolka/GameJetty/releases'
+          $files = @{ 'GameJetty-v1.0.2-Setup.exe' = $env:SETUP_SHA256 }
+          if ($env:ROUTE -eq 'assistant') {
+              $files['GameJetty-v1.0.2-Setup-Check.exe'] = $env:HELPER_SHA256
+          }
+          $headers = @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              Accept = 'application/vnd.github+json'
+              'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $releases = Invoke-RestMethod -Uri "$($api)?per_page=100" -Headers $headers -TimeoutSec 30
+          $draft = @($releases | Where-Object { $_.draft -and $_.tag_name -ceq 'v1.0.2' })
+          if ($draft.Count -ne 1) { throw 'Expected one unpublished v1.0.2 release' }
+          $headers.Accept = 'application/octet-stream'
+          foreach ($name in $files.Keys) {
+              $asset = @($draft[0].assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
+              if ($asset.Count -ne 1) { throw "Missing or ambiguous asset $name" }
+              $id = [long]$asset[0].id
+              try {
+                  Invoke-WebRequest -Uri "$api/assets/$id" -Headers $headers -OutFile $name -TimeoutSec 90
+              } catch {
+                  throw "Could not download $name"
+              }
+              if ((Get-FileHash -LiteralPath $name).Hash -ne $files[$name]) { throw "Unexpected checksum for $name" }
+              "PASS | Downloaded and verified $name"
+          }
+
+      - name: Verify the wizard, default first launch and software renderer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GH_TOKEN -or $env:GITHUB_TOKEN) { throw 'Unexpected token in the install step' }
+          $setup = Join-Path $PWD 'GameJetty-v1.0.2-Setup.exe'
+          $helper = Join-Path $PWD 'GameJetty-v1.0.2-Setup-Check.exe'
+          $expected = if ($env:ROUTE -eq 'assistant') { 2 } else { 1 }
+          if (@(Get-ChildItem -Force).Count -ne $expected -or (Get-FileHash -LiteralPath $setup).Hash -ne $env:SETUP_SHA256) {
+              throw 'Unexpected workspace contents or installer checksum'
+          }
+          if ($env:ROUTE -eq 'assistant' -and (Get-FileHash -LiteralPath $helper).Hash -ne $env:HELPER_SHA256) {
+              throw 'Unexpected assistant checksum'
+          }
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\GameJetty'
+          $data = Join-Path $env:LOCALAPPDATA 'GameJetty'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameJetty'
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'GameJetty.lnk'
+          $exe = Join-Path $install 'GameJetty.exe'
+          foreach ($path in $install, $data, $key, $link) {
+              if (Test-Path -LiteralPath $path) { throw 'Existing installation or application data' }
+          }
+          if (Get-Process -Name GameJetty -ErrorAction SilentlyContinue) { throw 'GameJetty is already running' }
+          'PASS | No source checkout, previous installation, shortcut or user data'
+
+          function Start-GameJettyCheck([string]$Path, [string]$Argument) {
+              $s = [Diagnostics.ProcessStartInfo]::new($Path)
+              $s.WorkingDirectory = Split-Path -Parent $Path
+              $s.UseShellExecute = $false
+              $s.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+              foreach ($v in 'GH_TOKEN','GITHUB_TOKEN','ACTIONS_RUNTIME_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+                             'CARGO_HOME','RUSTUP_HOME','RUSTC','CARGO_TARGET_DIR','RUSTFLAGS','ICED_BACKEND','WGPU_BACKEND') {
+                  $null = $s.Environment.Remove($v)
+              }
+              if ($Argument) {
+                  $clean = Join-Path $env:RUNNER_TEMP 'GameJetty-software-first-run'
+                  $null = New-Item -ItemType Directory -Path $clean
+                  $s.Environment['LOCALAPPDATA'] = $clean
+                  $s.ArgumentList.Add($Argument)
+              }
+              [Diagnostics.Process]::Start($s)
+          }
+
+          function Wait-GameJettyWindow([Diagnostics.Process]$Process, [string]$Title) {
+              $limit = [datetime]::UtcNow.AddSeconds(45)
+              do {
+                  Start-Sleep -Milliseconds 200
+                  $Process.Refresh()
+                  if ($Process.HasExited) { throw ('Exited before window, code 0x{0:X8}' -f $Process.ExitCode) }
+                  if ($Process.MainWindowHandle -and $Process.MainWindowTitle -like $Title) { return }
+              } while ([datetime]::UtcNow -lt $limit)
+              throw "Window timeout for $Title"
+          }
+
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          # On a hosted desktop NSIS exposes the button but not UIA InvokePattern.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WizardButton {
+              [DllImport("user32.dll")]
+              private static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+              [DllImport("user32.dll")]
+              private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+              public static bool Checked(IntPtr button) {
+                  const uint BM_GETCHECK = 0x00F0;
+                  return SendMessageW(button, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero).ToInt64() == 1;
+              }
+              public static bool Click(IntPtr button) {
+                  const uint BM_CLICK = 0x00F5;
+                  return PostMessageW(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+              }
+          }
+          '@
+          function Invoke-SetupButton([Diagnostics.Process]$Process, [string]$Label) {
+              $limit = [datetime]::UtcNow.AddSeconds(45)
+              do {
+                  Start-Sleep -Milliseconds 250
+                  $Process.Refresh()
+                  if ($Process.HasExited) { throw "Wizard exited before $Label, code $($Process.ExitCode)" }
+                  if (!$Process.MainWindowHandle) { continue }
+                  $window = [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+                  $items = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+                  foreach ($item in $items) {
+                      $c = $item.Current
+                      if ($c.ProcessId -eq $Process.Id -and $c.AutomationId -eq '1' -and $c.ClassName -eq 'Button' -and
+                          $c.Name.Replace('&','') -eq $Label -and !$c.IsOffscreen -and $c.IsEnabled) {
+                          if ($Label -eq 'Finish') {
+                              $launch = @($items | Where-Object {
+                                  $control = $_.Current
+                                  $control.ProcessId -eq $Process.Id -and $control.ClassName -eq 'Button' -and
+                                      $control.Name.Replace('&','') -eq 'Launch GameJetty' -and !$control.IsOffscreen -and
+                                      $control.IsEnabled -and $control.NativeWindowHandle
+                              })
+                              if (!$launch.Count) { break }
+                              if ($launch.Count -ne 1 -or ![WizardButton]::Checked([IntPtr]$launch[0].Current.NativeWindowHandle)) {
+                                  throw 'Expected Launch GameJetty to be checked by default'
+                              }
+                              if ((Get-FileHash -LiteralPath $exe).Hash -ne $env:EXE_SHA256) {
+                                  throw 'Unexpected installed executable'
+                              }
+                              if ((Test-Path -LiteralPath $data) -or (Get-Process -Name GameJetty -ErrorAction SilentlyContinue)) {
+                                  throw 'GameJetty ran before Finish'
+                              }
+                              'PASS | Launch option checked and installed binary verified before first run'
+                          }
+                          "PASS | Visible wizard button $Label"
+                          if (!$c.NativeWindowHandle -or ![WizardButton]::Click([IntPtr]$c.NativeWindowHandle)) {
+                              throw "Unable to press $Label in the installer"
+                          }
+                          return
+                      }
+                  }
+              } while ([datetime]::UtcNow -lt $limit)
+              throw "Missing wizard button $Label"
+          }
+
+          function Start-VerifiedWizard {
+              $setupName = [IO.Path]::GetFileNameWithoutExtension($setup)
+              if (Get-Process -Name $setupName -ErrorAction SilentlyContinue) { throw 'Setup is already running' }
+              $check = Start-GameJettyCheck $helper
+              Wait-GameJettyWindow $check 'GameJetty 1.0.2'
+              $dialog = [Windows.Automation.AutomationElement]::FromHandle($check.MainWindowHandle)
+              if ($check.Path -ne $helper -or $dialog.Current.ProcessId -ne $check.Id -or
+                  $dialog.Current.ClassName -ne '#32770' -or $dialog.Current.Name -cne 'GameJetty 1.0.2') {
+                  throw 'Unexpected assistant window'
+              }
+              $controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+              $prompt = 'GameJetty-v1.0.2-Setup.exe The SHA-256 checksum matches. Open the setup wizard?'
+              $messages = @($controls | Where-Object {
+                  $c = $_.Current
+                  $c.ProcessId -eq $check.Id -and $c.ClassName -eq 'Static' -and
+                      ($c.Name -replace '\s+', ' ').Trim() -ceq $prompt
+              })
+              $yes = @($controls | Where-Object {
+                  $c = $_.Current
+                  $c.ProcessId -eq $check.Id -and $c.ClassName -eq 'Button' -and $c.AutomationId -eq '6' -and
+                      $c.Name.Replace('&','') -ceq 'Yes' -and !$c.IsOffscreen -and $c.IsEnabled -and $c.NativeWindowHandle
+              })
+              if ($messages.Count -ne 1 -or $yes.Count -ne 1) { throw 'Expected verified file and Yes button' }
+              if (![WizardButton]::Click([IntPtr]$yes[0].Current.NativeWindowHandle)) { throw 'Could not confirm setup' }
+              if (!$check.WaitForExit(20000) -or $check.ExitCode -ne 0) { throw 'Assistant did not report success' }
+              $started = @(Get-Process -Name $setupName -ErrorAction SilentlyContinue)
+              if ($started.Count -ne 1 -or $started[0].Path -ne $setup) { throw 'Assistant did not launch the pinned wizard' }
+              $null = $started[0].Handle
+              return $started[0]
+          }
+
+          # Exercise the real welcome and finish pages without silent mode.
+          if ($env:ROUTE -eq 'assistant') {
+              $wizard = Start-VerifiedWizard
+              'PASS | Verified helper confirmation, clean exit and installation wizard launch'
+          } else {
+              $wizard = Start-GameJettyCheck $setup
+          }
+          Wait-GameJettyWindow $wizard '*GameJetty*'
+          Invoke-SetupButton $wizard 'Install'
+          Invoke-SetupButton $wizard 'Finish'
+          if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Setup did not exit cleanly' }
+          if ((Get-ItemPropertyValue -LiteralPath $key -Name DisplayVersion) -ne '1.0.2') { throw 'Missing registration' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($shortcut.TargetPath -ne $exe -or $shortcut.Arguments) { throw 'Invalid Start menu shortcut' }
+          'PASS | Registration and shortcut verified'
+
+          # Do not start a second copy. The wizard must have launched it.
+          $limit = [datetime]::UtcNow.AddSeconds(20)
+          do {
+              Start-Sleep -Milliseconds 200
+              $apps = @(Get-Process -Name GameJetty -ErrorAction SilentlyContinue)
+          } while (!$apps.Count -and [datetime]::UtcNow -lt $limit)
+          if ($apps.Count -ne 1 -or $apps[0].Path -ne $exe) { throw 'Finish did not launch the installed copy' }
+          $app = $apps[0]
+          # Keep a process handle open so ExitCode is available for the wizard's child.
+          $null = $app.Handle
+          foreach ($mode in 'normal', 'software') {
+              if ($mode -eq 'software') { $app = Start-GameJettyCheck $exe '--software' }
+              Wait-GameJettyWindow $app 'GameJetty'
+              Start-Sleep -Seconds 3
+              $app.Refresh()
+              if ($app.HasExited -or !$app.Responding -or $app.MainWindowTitle -ne 'GameJetty') {
+                  throw "Application window was not responsive in $mode mode"
+              }
+              $dev = @($app.Modules | Where-Object { $_.FileName -match '\\(\.cargo|\.rustup|WinLibs|mingw64)\\' })
+              if ($dev.Count) { throw 'Loaded a module from a developer directory' }
+              if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
+                  throw "Application did not close cleanly in $mode mode"
+              }
+              "PASS | $mode startup, responsive window and clean exit"
+          }
