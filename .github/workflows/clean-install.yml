@@ -1,0 +1,111 @@
+name: Clean installation of GameJetty 1.0.1
+on:
+  push:
+    branches: [test/clean-install-1.0.1]
+
+permissions: {}
+
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - name: Check the public installer and first launch without a source checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if (Get-ChildItem -Force) { throw 'Expected an empty workspace' }
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\GameJetty'
+          $data = Join-Path $env:LOCALAPPDATA 'GameJetty'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameJetty'
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'GameJetty.lnk'
+          $exe = Join-Path $install 'GameJetty.exe'
+          $setup = Join-Path $PWD 'GameJetty-v1.0.1-Setup.exe'
+          foreach ($path in $install, $data, $key, $link) {
+              if (Test-Path -LiteralPath $path) { throw 'Existing installation or application data' }
+          }
+          'PASS | No source checkout, previous installation, shortcut or user data'
+          Invoke-WebRequest -Uri 'https://github.com/Waytemlolka/GameJetty/releases/download/v1.0.1/GameJetty-v1.0.1-Setup.exe' -OutFile $setup -TimeoutSec 90
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne '417e264259b0b8455e751198566751309ef93cdf7b6184a79ba8412cf35dbccb') {
+              throw 'Unexpected setup checksum'
+          }
+          'PASS | Published installer downloaded and verified'
+
+          function Start-GameJettyCheck([string]$Path, [string]$Argument) {
+              $s = [Diagnostics.ProcessStartInfo]::new($Path)
+              $s.WorkingDirectory = Split-Path -Parent $Path
+              $s.UseShellExecute = $false
+              $s.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+              foreach ($v in 'CARGO_HOME','RUSTUP_HOME','RUSTC','CARGO_TARGET_DIR','RUSTFLAGS','ICED_BACKEND','WGPU_BACKEND') {
+                  $null = $s.Environment.Remove($v)
+              }
+              if ($Argument) { $s.ArgumentList.Add($Argument) }
+              [Diagnostics.Process]::Start($s)
+          }
+
+          function Wait-GameJettyWindow([Diagnostics.Process]$Process, [string]$Title) {
+              $limit = [datetime]::UtcNow.AddSeconds(45)
+              do {
+                  Start-Sleep -Milliseconds 200
+                  $Process.Refresh()
+                  if ($Process.HasExited) { throw ('Exited before window, code 0x{0:X8}' -f $Process.ExitCode) }
+                  if ($Process.MainWindowHandle -and $Process.MainWindowTitle -like $Title) { return }
+              } while ([datetime]::UtcNow -lt $limit)
+              throw "Window timeout for $Title"
+          }
+
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          function Invoke-SetupButton([Diagnostics.Process]$Process, [string]$Label) {
+              $limit = [datetime]::UtcNow.AddSeconds(45)
+              do {
+                  Start-Sleep -Milliseconds 250
+                  $Process.Refresh()
+                  if ($Process.HasExited) { throw "Wizard exited before $Label, code $($Process.ExitCode)" }
+                  $window = [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+                  $items = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+                  foreach ($item in $items) {
+                      $c = $item.Current
+                      if ($c.ProcessId -eq $Process.Id -and $c.AutomationId -eq '1' -and $c.ClassName -eq 'Button' -and
+                          $c.Name.Replace('&','') -eq $Label -and !$c.IsOffscreen -and $c.IsEnabled) {
+                          "PASS | Visible wizard button $Label"
+                          $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                          return
+                      }
+                  }
+              } while ([datetime]::UtcNow -lt $limit)
+              throw "Missing wizard button $Label"
+          }
+
+          # Exercise the real welcome page and finish page. No silent installation switch.
+          $wizard = Start-GameJettyCheck $setup
+          Wait-GameJettyWindow $wizard '*GameJetty*'
+          Invoke-SetupButton $wizard 'Install'
+          Invoke-SetupButton $wizard 'Finish'
+          if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Setup did not exit cleanly' }
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne '2bb9d082b8d1dc1fade99e7cf04875b3f99e2d96cc20a8e1a41466fe9640d1da') {
+              throw 'Unexpected installed executable'
+          }
+          if ((Get-ItemPropertyValue -LiteralPath $key -Name DisplayVersion) -ne '1.0.1') { throw 'Missing registration' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($shortcut.TargetPath -ne $exe -or $shortcut.Arguments) { throw 'Invalid Start menu shortcut' }
+          if (Test-Path -LiteralPath $data) { throw 'Expected a first run without settings' }
+          'PASS | Installed executable, registration and shortcut verified'
+
+          foreach ($mode in 'normal', 'software') {
+              $flag = if ($mode -eq 'software') { '--software' } else { '' }
+              $app = Start-GameJettyCheck $exe $flag
+              Wait-GameJettyWindow $app 'GameJetty'
+              Start-Sleep -Seconds 3
+              $app.Refresh()
+              if ($app.HasExited -or !$app.Responding -or $app.MainWindowTitle -ne 'GameJetty') {
+                  throw "Application window was not responsive in $mode mode"
+              }
+              $dev = @($app.Modules | Where-Object { $_.FileName -match '\\(\.cargo|\.rustup|WinLibs|mingw64)\\' })
+              if ($dev.Count) { throw 'Loaded a module from a developer directory' }
+              if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
+                  throw "Application did not close cleanly in $mode mode"
+              }
+              "PASS | $mode startup, responsive window and clean exit"
+          }
