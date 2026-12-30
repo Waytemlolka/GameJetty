@@ -29,6 +29,40 @@ const NO_ACCESS: &str =
 const CANCELLED: &str = "Запуск отменён.";
 const SIGN_IN: &str =
     "Не удалось подтвердить вход. Войдите в выбранный профиль в Steam и попробуйте снова.";
+const PATH_MISMATCH: &str = "Путь к работающему Steam отличается от найденной установки.";
+
+// Keep existing failure codes stable and translate them when rendered.
+pub(crate) fn message(error: &'static str) -> &'static str {
+    match error {
+        FAILED => crate::tr!(
+            FAILED,
+            "Couldn’t open Steam. Start Steam manually and try again."
+        ),
+        BUSY => crate::tr!(
+            BUSY,
+            "A game or app is running in Steam. Close it before switching accounts."
+        ),
+        CHANGED => crate::tr!(
+            CHANGED,
+            "Steam is signed in to a different account. Action cancelled. Check your selected account."
+        ),
+        NO_ACCESS => crate::tr!(
+            NO_ACCESS,
+            "Installation or access could no longer be confirmed. Refresh your library and check the account."
+        ),
+        CANCELLED => crate::tr!(CANCELLED, "Launch cancelled."),
+        SIGN_IN => crate::tr!(
+            SIGN_IN,
+            "Couldn’t verify sign-in. Sign in to the selected Steam account and try again."
+        ),
+        PATH_MISMATCH => crate::tr!(
+            PATH_MISMATCH,
+            "Steam is running from a different location than the detected installation."
+        ),
+        _ => error,
+    }
+}
+
 const OPEN: u8 = 0;
 const CANCEL: u8 = 1;
 const SUBMITTED: u8 = 2;
@@ -124,7 +158,7 @@ fn current(root: &Path) -> Result<Option<u64>> {
         {
             Ok(Some(id))
         }
-        Some(_) => Err("Путь к работающему Steam отличается от найденной установки."),
+        Some(_) => Err(PATH_MISMATCH),
         None => Ok(None),
     }
 }
@@ -287,9 +321,10 @@ fn switch(req: &Request) -> Result<Phase> {
             let deadline = Instant::now() + Duration::from_secs(30);
             while activity::client_running()? {
                 if Instant::now() >= deadline {
-                    return Err(
+                    return Err(crate::tr!(
                         "Steam не завершил работу за 30 секунд. Проверьте окно клиента. Принудительное закрытие отключено.",
-                    );
+                        "Steam didn’t close within 30 seconds. Check the Steam window. GameJetty won’t force it to close."
+                    ));
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -352,8 +387,14 @@ fn submit(req: &Request) -> Result<Phase> {
     let root = checked_root(req)?;
     if activity::launched(req.app) {
         return Err(match req.action {
-            Action::Uninstall => "Сначала закройте игру или программу, затем повторите удаление.",
-            _ => "Это приложение уже запущено в Steam.",
+            Action::Uninstall => crate::tr!(
+                "Сначала закройте игру или программу, затем повторите удаление.",
+                "Close the game or app before trying to uninstall it again."
+            ),
+            _ => crate::tr!(
+                "Это приложение уже запущено в Steam.",
+                "This app is already running in Steam."
+            ),
         });
     }
     dispatch(req, current(&root)?, |app| {
@@ -367,16 +408,20 @@ fn verify(req: &Request) -> Result<Phase> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(18) {
         if steam::active_user() != Some(req.user) {
-            return Err("После отправки команды профиль Steam изменился. Проверьте клиент.");
+            return Err(crate::tr!(
+                "После отправки команды профиль Steam изменился. Проверьте клиент.",
+                "The Steam account changed after the request was sent. Check Steam."
+            ));
         }
         if activity::launched(req.app) {
             return Ok(Phase::Started);
         }
         thread::sleep(Duration::from_millis(450))
     }
-    Err(
+    Err(crate::tr!(
         "Команда отправлена. Steam ещё не подтвердил запуск. Проверьте обновления, доступ к семейной копии и диалоги Steam.",
-    )
+        "Steam hasn’t confirmed the launch yet. Check for updates, available family copies and prompts in Steam."
+    ))
 }
 impl App {
     pub(crate) fn keep_steam_open(&mut self) {
@@ -388,6 +433,7 @@ impl App {
 
     pub(crate) fn tray_after(&self, user: Option<u64>) -> Task<Msg> {
         if self.prefs.steam_tray
+            && !matches!(self.panel, crate::Panel::Welcome(_))
             && !self.local_only()
             && self.local.is_some()
             && self.downloads.waiting.values().all(|p| p.quick)

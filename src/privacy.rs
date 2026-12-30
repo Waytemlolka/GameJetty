@@ -47,25 +47,40 @@ impl App {
     }
     pub(crate) fn erase_obstacle(&self, which: Scope) -> Option<&'static str> {
         let Some(local) = &self.local else {
-            return Some("В деморежиме нет сохранённых данных.");
+            return Some(crate::tr!(
+                "В деморежиме нет сохранённых данных.",
+                "Demo mode has no saved data."
+            ));
         };
         if local.inspect {
-            return Some("В режиме просмотра изменения на диске отключены.");
+            return Some(crate::tr!(
+                "В режиме просмотра изменения на диске отключены.",
+                "Changes can’t be saved in preview mode."
+            ));
         }
         if self.file.is_none() || self.save_error || self.library_error && which == Scope::All {
-            return Some("Проверьте доступ к файлам GameJetty и перезапустите программу.");
+            return Some(crate::tr!(
+                "Проверьте доступ к файлам GameJetty и перезапустите программу.",
+                "Check the permissions for your GameJetty files and restart the app."
+            ));
         }
         if local.importing
             || local.scanning
             || self.launch.is_some()
             || !self.downloads.waiting.is_empty()
         {
-            return Some("Дождитесь завершения текущего действия и повторите.");
+            return Some(crate::tr!(
+                "Дождитесь завершения текущего действия и повторите.",
+                "Wait for the current action to finish and try again."
+            ));
         }
         if let Scope::Profile(id) = which
             && !self.saved_users().contains(&id)
         {
-            return Some("Локальная копия профиля не найдена.");
+            return Some(crate::tr!(
+                "Локальная копия профиля не найдена.",
+                "No local copy of this profile was found."
+            ));
         }
         None
     }
@@ -80,9 +95,10 @@ impl App {
             return Task::none();
         };
         if storage::erase(file, which).is_err() {
-            self.privacy_note = Some(
+            self.privacy_note = Some(crate::tr!(
                 "Очистка не завершена. Закройте другие копии GameJetty и проверьте файлы в папке данных.",
-            );
+                "Cleanup was incomplete. Close other instances of GameJetty and check the files in the data folder."
+            ));
             return self.update(Msg::Show(Panel::Privacy));
         }
         match which {
@@ -93,8 +109,10 @@ impl App {
             }
             Scope::Profile(id) => {
                 self.clear_profile(id);
-                self.privacy_note =
-                    Some("Данные профиля удалены. Для повторного импорта откройте «Аккаунты».");
+                self.privacy_note = Some(crate::tr!(
+                    "Данные профиля удалены. Для повторного импорта откройте «Аккаунты».",
+                    "Profile data deleted. Go to Accounts to import it again."
+                ));
                 Task::batch([
                     self.update(Msg::Show(Panel::Privacy)),
                     operation::snap_to("games", operation::RelativeOffset::START),

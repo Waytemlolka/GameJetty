@@ -38,6 +38,10 @@ pub enum CoverSize {
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub language: crate::i18n::Language,
+    pub welcome_done: bool,
+    pub auto_updates: bool,
+    pub last_update_check: u64,
     pub appearance: Appearance,
     pub typeface: Typeface,
     pub density: Density,
@@ -66,6 +70,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: crate::i18n::Language::default(),
+            // Existing settings were written before the first-run guide.
+            welcome_done: true,
+            auto_updates: false,
+            last_update_check: 0,
             appearance: Appearance::default(),
             typeface: Typeface::default(),
             density: Density::default(),
@@ -105,7 +114,11 @@ impl Settings {
                     .retain(|_, name| !name.trim().is_empty() && name.chars().count() <= 32);
                 Ok(prefs)
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self {
+                welcome_done: false,
+                language: crate::i18n::Language::system(),
+                ..Self::default()
+            }),
             Err(e) => Err(e),
         }
     }
@@ -144,6 +157,27 @@ impl Settings {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn welcome_is_first_run_only_and_update_checks_are_opt_in() {
+        let path =
+            std::env::temp_dir().join(format!("gj-new-settings-{}.json", std::process::id()));
+        assert!(!path.exists());
+        let mut fresh = Settings::load(&path).unwrap();
+        assert!(!fresh.welcome_done && !fresh.auto_updates);
+        let old: Settings = serde_json::from_str(r#"{"sidebar":false}"#).unwrap();
+        assert!(old.welcome_done && !old.auto_updates && !old.sidebar);
+        assert_eq!(old.language, crate::i18n::Language::Russian);
+        fresh.welcome_done = true;
+        fresh.language = crate::i18n::Language::English;
+        fresh.auto_updates = true;
+        fresh.last_update_check = 123;
+        fresh.save(&path).unwrap();
+        let restored = Settings::load(&path).unwrap();
+        assert!(restored.welcome_done && restored.auto_updates);
+        assert_eq!(restored.language, crate::i18n::Language::English);
+        assert_eq!(restored.last_update_check, 123);
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn existing_settings_keep_layout_and_gain_appearance_defaults() {
         let prefs: Settings = serde_json::from_str(

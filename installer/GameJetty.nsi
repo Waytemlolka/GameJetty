@@ -27,14 +27,16 @@ SetOverwrite off
 
 !define ROOT "${HOME}\GameJetty"
 !define OWNER "GameJetty.windows.x64.user.v1"
-!define EXIT_TIP "Перед установкой или удалением выберите «GameJetty → Выход» или нажмите Alt+F4 в приложении. Крестик оставляет его в трее."
-!define CLOSE_TIP "Полностью закройте GameJetty через меню «Выход» и повторите попытку. Если ошибка повторится, проверьте доступ к файлам установки."
-!define FOREIGN "Установка содержит посторонний файл, ссылку или неподтверждённое изменение. Проверьте папку программы и ярлык в меню «Пуск»."
 Name "GameJetty"
 OutFile "${OUTPUT}"
 InstallDir "${ROOT}"
 BrandingText "GameJetty  ·  ${VERSION}"
 VIProductVersion "${VERSION}.0"
+VIAddVersionKey /LANG=1033 "ProductName" "GameJetty"
+VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}.0"
+VIAddVersionKey /LANG=1033 "FileDescription" "GameJetty Setup for Windows"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "GameJetty"
 VIAddVersionKey /LANG=1049 "ProductName" "GameJetty"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1049 "FileVersion" "${VERSION}.0"
@@ -43,23 +45,47 @@ VIAddVersionKey /LANG=1049 "LegalCopyright" "GameJetty"
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "Установка GameJetty ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "Программа будет установлена для текущего пользователя. В меню «Пуск» появится ярлык GameJetty.$\r$\n$\r$\n${EXIT_TIP}$\r$\n$\r$\nНастройки, списки игр и коллекции сохранятся."
+!define MUI_WELCOMEPAGE_TITLE "$(WelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(WelcomeText)"
 !define MUI_WELCOMEPAGE_TITLE_3LINES
-!define MUI_FINISHPAGE_TITLE "GameJetty установлен"
-!define MUI_FINISHPAGE_TEXT "Откройте GameJetty из меню «Пуск».$\r$\n$\r$\nВойти в свой аккаунт можно в приложении Steam. Для загрузки библиотеки перейдите в «Настройки → Аккаунты» в GameJetty."
+!define MUI_FINISHPAGE_TITLE "$(FinishTitle)"
+!define MUI_FINISHPAGE_TEXT "$(FinishText)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ReadyToInstall
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Закройте GameJetty через меню «Выход» или Alt+F4. Удалится только программа. Игры, коллекции и настройки сохранятся."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(UninstallText)"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+; NSIS selects the Windows UI language and falls back to the first language.
+; No language prompt or registry entry is needed, including on uninstall.
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Russian"
+
+LangString WelcomeTitle ${LANG_ENGLISH} "Install GameJetty ${VERSION}"
+LangString WelcomeTitle ${LANG_RUSSIAN} "Установка GameJetty ${VERSION}"
+LangString WelcomeText ${LANG_ENGLISH} "Setup will install GameJetty for your Windows account and add a shortcut to the Start menu.$\r$\n$\r$\nBefore installing, choose GameJetty → Quit or press Alt+F4 in the app. The close button may leave it running in the system tray.$\r$\n$\r$\nYour settings, game lists and collections will be preserved."
+LangString WelcomeText ${LANG_RUSSIAN} "Программа будет установлена для текущего пользователя. В меню «Пуск» появится ярлык GameJetty.$\r$\n$\r$\nПеред установкой выберите «GameJetty → Выход» или нажмите Alt+F4 в приложении. Крестик может оставить его в трее.$\r$\n$\r$\nНастройки, списки игр и коллекции сохранятся."
+LangString FinishTitle ${LANG_ENGLISH} "GameJetty is installed"
+LangString FinishTitle ${LANG_RUSSIAN} "GameJetty установлен"
+LangString FinishText ${LANG_ENGLISH} "Open GameJetty from the Start menu.$\r$\n$\r$\nSign in through Steam. To import your library, follow the welcome guide or open Settings → Accounts in GameJetty."
+LangString FinishText ${LANG_RUSSIAN} "Откройте GameJetty из меню «Пуск».$\r$\n$\r$\nВойдите в аккаунт в Steam. Чтобы загрузить библиотеку, пройдите знакомство с GameJetty или откройте «Настройки → Аккаунты»."
+LangString UninstallText ${LANG_ENGLISH} "Choose GameJetty → Quit or press Alt+F4 to close the app. Uninstalling GameJetty will keep your games, collections and settings."
+LangString UninstallText ${LANG_RUSSIAN} "Закройте GameJetty через меню «Выход» или Alt+F4. Удалится только программа. Игры, коллекции и настройки сохранятся."
+LangString CloseTip ${LANG_ENGLISH} "Choose GameJetty → Quit to close the app and try again. If the error persists, check your access to the installation files."
+LangString CloseTip ${LANG_RUSSIAN} "Полностью закройте GameJetty через меню «Выход» и повторите попытку. Если ошибка повторится, проверьте доступ к файлам установки."
+LangString ForeignFile ${LANG_ENGLISH} "Setup found an unexpected file, link or unverified change. Check the installation folder and the Start menu shortcut."
+LangString ForeignFile ${LANG_RUSSIAN} "Установка содержит посторонний файл, ссылку или неподтверждённое изменение. Проверьте папку программы и ярлык в меню «Пуск»."
+LangString UnsupportedSystem ${LANG_ENGLISH} "GameJetty requires 64-bit Windows 10 or later."
+LangString UnsupportedSystem ${LANG_RUSSIAN} "Для GameJetty требуется Windows 10 или новее, 64-разрядная версия."
+LangString SetupBusy ${LANG_ENGLISH} "GameJetty is already being installed or uninstalled. Wait for it to finish."
+LangString SetupBusy ${LANG_RUSSIAN} "Установка или удаление GameJetty уже выполняется. Дождитесь окончания операции."
+LangString LocalDriveRequired ${LANG_ENGLISH} "Setup needs access to a local drive."
+LangString LocalDriveRequired ${LANG_RUSSIAN} "Для установки требуется доступ к локальному диску."
 
 Function ReadyToInstall
     GetDlgItem $0 $HWNDPARENT 1
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:Установить"
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
 FunctionEnd
 
 ; Each target is explicitly named. The menu link is on the same volume as
@@ -109,7 +135,7 @@ Function ${Prefix}.onInit
     SetRegView 64
     ${IfNot} ${RunningX64}
     ${OrIfNot} ${AtLeastWin10}
-        !insertmacro Fail "Для GameJetty требуется Windows 10 или новее, 64-разрядная версия."
+        !insertmacro Fail "$(UnsupportedSystem)"
     ${EndIf}
     !ifdef TESTID
         IfSilent +2 0
@@ -122,7 +148,7 @@ Function ${Prefix}.onInit
     ; the original directory of the uninstaller copied to the temp folder.
     !if "${Prefix}" != ""
         ${If} $INSTDIR != "${ROOT}"
-            !insertmacro Fail "${FOREIGN}"
+            !insertmacro Fail "$(ForeignFile)"
         ${EndIf}
     !endif
     ; Keep the mutex handle until process exit, covering every rollback path.
@@ -130,7 +156,7 @@ Function ${Prefix}.onInit
     Pop $0
     ${If} $1 = 0
     ${OrIf} $0 = 183
-        !insertmacro Fail "Установка или удаление GameJetty уже выполняется. Дождитесь окончания операции."
+        !insertmacro Fail "$(SetupBusy)"
     ${EndIf}
     StrCpy $INSTDIR "${ROOT}"
 FunctionEnd
@@ -143,7 +169,7 @@ Function ${Prefix}Pin
     StrCpy $1 $InspectPath 2 1
     ${If} $0 > 190
     ${OrIf} $1 != ":\"
-        !insertmacro Fail "${FOREIGN}"
+        !insertmacro Fail "$(ForeignFile)"
     ${EndIf}
     ${If} $0 > 3
         Push $InspectPath
@@ -158,7 +184,7 @@ Function ${Prefix}Pin
         StrCpy $0 $InspectPath
         System::Call 'kernel32::GetDriveTypeW(w r0) i.r1'
         ${If} $1 != 3
-            !insertmacro Fail "Для установки требуется доступ к локальному диску."
+            !insertmacro Fail "$(LocalDriveRequired)"
         ${EndIf}
     ${EndIf}
     StrCpy $0 $InspectPath
@@ -167,12 +193,12 @@ Function ${Prefix}Pin
     !endif
     System::Call 'kernel32::CreateFileW(w r0, i 0x80, i 3, p 0, i 3, i 0x02200000, p 0) p.r1'
     ${If} $1 = -1
-        !insertmacro Fail "${CLOSE_TIP}"
+        !insertmacro Fail "$(CloseTip)"
     ${EndIf}
     System::Call 'kernel32::GetFileAttributesW(w r0) i.r0'
     IntOp $0 $0 & 0x410
     ${If} $0 != 16
-        !insertmacro Fail "${FOREIGN}"
+        !insertmacro Fail "$(ForeignFile)"
     ${EndIf}
     StrCpy $DirectoryHandle $1
 FunctionEnd
@@ -223,13 +249,13 @@ FunctionEnd
     StrCpy $InspectPath "${dir}\${name}"
     Call ${MODE}Identify
     ${If} ${Errors}
-        !insertmacro Fail "${CLOSE_TIP}"
+        !insertmacro Fail "$(CloseTip)"
     ${EndIf}
     ${If} $FileId != ""
         ReadRegStr $0 HKCU "${KEY}" "File.${name}"
         ${If} $Upgrading != 1
         ${OrIf} $FileId != $0
-            !insertmacro Fail "${FOREIGN}"
+            !insertmacro Fail "$(ForeignFile)"
         ${EndIf}
     ${EndIf}
     !if "${MODE}" == ""
@@ -238,13 +264,13 @@ FunctionEnd
         Call Identify
         ${If} ${Errors}
         ${OrIf} $FileId != ""
-            !insertmacro Fail "${FOREIGN}"
+            !insertmacro Fail "$(ForeignFile)"
         ${EndIf}
         StrCpy $InspectPath "${dir}\.gj-new-${name}"
         Call Identify
         ${If} ${Errors}
         ${OrIf} $FileId != ""
-            !insertmacro Fail "${FOREIGN}"
+            !insertmacro Fail "$(ForeignFile)"
         ${EndIf}
     !endif
 !macroend
@@ -268,15 +294,15 @@ FunctionEnd
             ClearErrors
             EnumRegValue $3 HKCU "${KEY}" 0
             ${IfNot} ${Errors}
-                !insertmacro Fail "${FOREIGN}"
+                !insertmacro Fail "$(ForeignFile)"
             ${EndIf}
             ClearErrors
             EnumRegKey $3 HKCU "${KEY}" 0
             ${IfNot} ${Errors}
-                !insertmacro Fail "${FOREIGN}"
+                !insertmacro Fail "$(ForeignFile)"
             ${EndIf}
         !else
-            !insertmacro Fail "${FOREIGN}"
+            !insertmacro Fail "$(ForeignFile)"
         !endif
     ${EndIf}
     !insertmacro Each Check
@@ -399,7 +425,7 @@ rollback:
             !insertmacro ClearRegistration
         ${EndIf}
     ${EndIf}
-    !insertmacro Fail "${CLOSE_TIP}"
+    !insertmacro Fail "$(CloseTip)"
 success:
 SectionEnd
 
@@ -413,6 +439,6 @@ Section "Uninstall"
     RMDir "$INSTDIR"
     Goto removed
 removal_failed:
-    !insertmacro Fail "${CLOSE_TIP}"
+    !insertmacro Fail "$(CloseTip)"
 removed:
 SectionEnd

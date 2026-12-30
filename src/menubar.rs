@@ -42,30 +42,54 @@ impl App {
     fn add_library_commands(&self, entries: &mut Vec<Command>) {
         if self.local.is_some() {
             entries.extend([
-                Command::new("Аккаунты", "people", Msg::Show(Panel::Steam)).group(""),
-                Command::new("Загрузки", "dl", Msg::Show(Panel::Downloads)),
-                Command::new("Обновить библиотеку", "refresh", Msg::Refresh).key("F5"),
+                Command::new(
+                    crate::tr!("Аккаунты", "Accounts"),
+                    "people",
+                    Msg::Show(Panel::Steam),
+                )
+                .group(""),
+                Command::new(
+                    crate::tr!("Загрузки", "Downloads"),
+                    "dl",
+                    Msg::Show(Panel::Downloads),
+                ),
+                Command::new(
+                    crate::tr!("Обновить библиотеку", "Refresh library"),
+                    "refresh",
+                    Msg::Refresh,
+                )
+                .key("F5"),
             ]);
         }
     }
 
     pub(crate) fn commands(&self, tab: usize) -> Vec<Command> {
         use Command as C;
-        let about = || C::new("О GameJetty", "info", Msg::Show(Panel::About));
+        let about = || {
+            C::new(
+                crate::tr!("О GameJetty", "About GameJetty"),
+                "info",
+                Msg::Show(Panel::About),
+            )
+        };
         match tab {
             0 => {
-                let mut entries = vec![C::new("Настройки", "settings", Msg::Show(Panel::Options))];
+                let mut entries = vec![C::new(
+                    crate::tr!("Настройки", "Settings"),
+                    "settings",
+                    Msg::Show(Panel::Options),
+                )];
                 self.add_library_commands(&mut entries);
                 entries.push(if self.local.is_some() {
                     about().group("")
                 } else {
                     about()
                 });
-                let exit = C::new("Выход", "exit", Msg::Quit).key("Alt + F4");
+                let exit = C::new(crate::tr!("Выход", "Quit"), "exit", Msg::Quit).key("Alt + F4");
                 if self.desktop.bridge.is_some() {
                     entries.push(
                         C::new(
-                            "Свернуть в трей",
+                            crate::tr!("Свернуть в трей", "Minimize to tray"),
                             "shrink",
                             Msg::Park(crate::desktop::Reason::ToTray),
                         )
@@ -79,24 +103,26 @@ impl App {
             }
             1 => {
                 let mut entries = vec![
-                    C::new("Сетка", "grid", Msg::Layout(false)).checked(!self.prefs.list),
-                    C::new("Список", "list", Msg::Layout(true)).checked(self.prefs.list),
+                    C::new(crate::tr!("Сетка", "Grid"), "grid", Msg::Layout(false))
+                        .checked(!self.prefs.list),
+                    C::new(crate::tr!("Список", "List"), "list", Msg::Layout(true))
+                        .checked(self.prefs.list),
                 ];
                 for (title, size) in [
-                    ("Маленькие", CoverSize::Small),
-                    ("Обычные", CoverSize::Normal),
-                    ("Крупные", CoverSize::Large),
+                    (crate::tr!("Маленькие", "Small"), CoverSize::Small),
+                    (crate::tr!("Обычные", "Medium"), CoverSize::Normal),
+                    (crate::tr!("Крупные", "Large"), CoverSize::Large),
                 ] {
                     let mut entry = C::new(title, "", Msg::CoverSize(size))
                         .checked(self.prefs.cover_size == size);
                     if size == CoverSize::Small {
-                        entry = entry.group("Размер обложек")
+                        entry = entry.group(crate::tr!("Размер обложек", "Cover size"))
                     }
                     entries.push(entry)
                 }
                 entries.push(
                     C::new(
-                        "Быстрый запуск",
+                        crate::tr!("Быстрый запуск", "Quick launch"),
                         "clock",
                         Msg::Resume(usize::from(self.prefs.resume == 0)),
                     )
@@ -104,7 +130,7 @@ impl App {
                     .checked(self.prefs.resume != 0),
                 );
                 entries.push(C::new(
-                    "Настроить разделы…",
+                    crate::tr!("Настроить разделы…", "Customize sections…"),
                     "lib",
                     Msg::Show(Panel::Options),
                 ));
@@ -112,14 +138,27 @@ impl App {
             }
             2 => {
                 let mut entries = vec![
-                    C::new("Найти игру", "search", Msg::Focus).key("Ctrl + K"),
-                    C::new("Создать коллекцию…", "folder", Msg::Show(Panel::New(None))),
+                    C::new(
+                        crate::tr!("Найти игру", "Find a game"),
+                        "search",
+                        Msg::Focus,
+                    )
+                    .key("Ctrl + K"),
+                    C::new(
+                        crate::tr!("Создать коллекцию…", "Create collection…"),
+                        "folder",
+                        Msg::Show(Panel::New(None)),
+                    ),
                 ];
                 self.add_library_commands(&mut entries);
                 entries
             }
             _ => vec![
-                C::new("Горячие клавиши", "keys", Msg::Show(Panel::Keys)),
+                C::new(
+                    crate::tr!("Горячие клавиши", "Keyboard shortcuts"),
+                    "keys",
+                    Msg::Show(Panel::Keys),
+                ),
                 about(),
             ],
         }
@@ -127,10 +166,15 @@ impl App {
 
     pub(super) fn bar(&self) -> El {
         let mut line = row![].align_y(Center);
-        for (i, (title, width)) in ["GameJetty", "Вид", "Инструменты", "Справка"]
-            .into_iter()
-            .zip(MENUS)
-            .enumerate()
+        for (i, (title, width)) in [
+            "GameJetty",
+            crate::tr!("Вид", "View"),
+            crate::tr!("Инструменты", "Tools"),
+            crate::tr!("Справка", "Help"),
+        ]
+        .into_iter()
+        .zip(MENUS)
+        .enumerate()
         {
             let open = self.menu == Some(i);
             let name: El = if i == 0 {

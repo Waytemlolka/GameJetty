@@ -277,9 +277,19 @@ fn menu(hwnd: HWND, wp: WPARAM) {
         if menu.is_null() {
             return;
         }
-        AppendMenuW(menu, MF_STRING, 1, wide("Открыть GameJetty").as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            1,
+            wide(crate::tr!("Открыть GameJetty", "Open GameJetty")).as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, 2, wide("Выйти").as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            2,
+            wide(crate::tr!("Выйти", "Quit")).as_ptr(),
+        );
         SetForegroundWindow(hwnd);
         let command = TrackPopupMenu(
             menu,

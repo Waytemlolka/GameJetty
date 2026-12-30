@@ -17,6 +17,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Session history survives language changes. Resolve labels at display time.
+const INSTALLED: &str = "Установлено";
+const REMOVED: &str = "Удалено с ПК";
+const UNCONFIRMED: &str = "Steam не подтвердил действие";
+const UNKNOWN: &str = "Нет данных Steam";
+const INTERRUPTED: &str = "Операция прервана";
+const WATCH_ERROR: &str = "Не удалось включить наблюдение за загрузками.";
+const FAILED: &str = "Нет ответа Steam. Проверьте очередь. Если действие не началось, выберите «Через Steam» в основных настройках.";
+
+pub(crate) fn message(status: &'static str) -> &'static str {
+    match status {
+        INSTALLED => crate::tr!(INSTALLED, "Installed"),
+        REMOVED => crate::tr!(REMOVED, "Uninstalled"),
+        UNCONFIRMED => crate::tr!(UNCONFIRMED, "Steam didn’t confirm the request"),
+        UNKNOWN => crate::tr!(UNKNOWN, "No data from Steam"),
+        INTERRUPTED => crate::tr!(INTERRUPTED, "Operation interrupted"),
+        WATCH_ERROR => crate::tr!(WATCH_ERROR, "Couldn’t start monitoring downloads."),
+        FAILED => crate::tr!(
+            FAILED,
+            "No response from Steam. Check the queue. If the operation hasn’t started, select “Via Steam” in General settings."
+        ),
+        _ => crate::launch::message(status),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Pending {
     pub action: Action,
@@ -76,7 +101,6 @@ impl Downloads {
         let mut hide = None;
         let active = |id| m.items.iter().any(|t| t.id == id);
         let mut results = Vec::new();
-        const FAILED: &str = "Нет ответа Steam. Проверьте очередь. Если действие не началось, выберите «Через Steam» в основных настройках.";
         self.waiting.retain(|&id, p| {
             let Pending {
                 action,
@@ -95,9 +119,9 @@ impl Downloads {
                 results.push((
                     id,
                     if action == Action::Install {
-                        "Установлено"
+                        INSTALLED
                     } else {
-                        "Удалено с ПК"
+                        REMOVED
                     },
                 ));
                 self.refresh_due = true;
@@ -109,7 +133,7 @@ impl Downloads {
                 if quick {
                     self.error = Some(FAILED);
                 }
-                results.push((id, "Steam не подтвердил действие"));
+                results.push((id, UNCONFIRMED));
                 return false;
             }
             true
@@ -128,7 +152,7 @@ impl Downloads {
                     let since = self.missing_since.entry(previous.id).or_insert(now);
                     if now.saturating_duration_since(*since) >= Duration::from_secs(10) {
                         self.missing_since.remove(&previous.id);
-                        results.push((previous.id, "Нет данных Steam"));
+                        results.push((previous.id, UNKNOWN));
                         continue;
                     }
                     let mut last = previous.clone();
@@ -139,9 +163,9 @@ impl Downloads {
                 Some(installed) => {
                     self.refresh_due = true;
                     let label = match (removing, installed) {
-                        (false, true) => "Установлено",
-                        (true, false) => "Удалено с ПК",
-                        _ => "Операция прервана",
+                        (false, true) => INSTALLED,
+                        (true, false) => REMOVED,
+                        _ => INTERRUPTED,
                     };
                     results.push((previous.id, label));
                 }
@@ -240,7 +264,7 @@ impl App {
                 }
             });
         if started.is_err() {
-            self.downloads.error = Some("Не удалось включить наблюдение за загрузками.");
+            self.downloads.error = Some(WATCH_ERROR);
             return Task::none();
         }
         self.downloads.worker = Some(send);

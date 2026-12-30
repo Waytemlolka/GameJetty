@@ -11,11 +11,11 @@ impl App {
         if count == 0 {
             let game = &self.db.games[i];
             let line = if self.db.filter == Filter::Hidden {
-                "Скрыто в Steam"
+                crate::tr!("Скрыто в Steam", "Hidden in Steam")
             } else if game.installed {
-                "Только на ПК"
+                crate::tr!("Только на ПК", "On this PC only")
             } else {
-                "Нет доступа"
+                crate::tr!("Нет доступа", "No access")
             };
             return hit(
                 container(
@@ -32,7 +32,7 @@ impl App {
             .any(|&(user, a)| Some(user) == id && !a.own && a.family > 0);
         let name = id
             .map(|id| self.user_label(id))
-            .unwrap_or_else(|| "Выбрать".into());
+            .unwrap_or_else(|| crate::tr!("Выбрать", "Choose").into());
         let size = if full { 13. } else { 12. };
         let mut row = row![
             icon(if family { "people" } else { "steam" }, 15., GRAY),
@@ -76,7 +76,11 @@ impl App {
     pub(super) fn game_action(&self, i: usize) -> (&'static str, &'static str, Msg) {
         let game = &self.db.games[i];
         if self.downloads.busy(game.id) {
-            return ("dl", "Загрузки", Msg::Show(Panel::Downloads));
+            return (
+                "dl",
+                crate::tr!("Загрузки", "Downloads"),
+                Msg::Show(Panel::Downloads),
+            );
         }
         let action = if self.local.is_none() {
             Msg::Show(Panel::Demo(i))
@@ -84,10 +88,14 @@ impl App {
             let app = game.id;
             let users = self.launch_users(i);
             if self.local_only() || users.is_empty() {
-                return ("info", "Подробнее", Msg::Select(i));
+                return ("info", crate::tr!("Подробнее", "Details"), Msg::Select(i));
             }
             let Some(user) = self.selected_from(i, &users) else {
-                return ("people", "Выберите аккаунт", Msg::Show(Panel::Pick(i)));
+                return (
+                    "people",
+                    crate::tr!("Выберите аккаунт", "Choose account"),
+                    Msg::Show(Panel::Pick(i)),
+                );
             };
             if game.installed {
                 Msg::Play(app, user)
@@ -96,11 +104,11 @@ impl App {
             }
         };
         if !game.installed {
-            ("dl", "Установить", action)
+            ("dl", crate::tr!("Установить", "Install"), action)
         } else if game.kind == 2 {
-            ("play", "Открыть", action)
+            ("play", crate::tr!("Открыть", "Open"), action)
         } else {
-            ("play", "Играть", action)
+            ("play", crate::tr!("Играть", "Play"), action)
         }
     }
 
@@ -127,7 +135,7 @@ impl App {
         let (symbol, title, action) = self.game_action(i);
         let compact = w < 145.;
         let title = if matches!(action, Msg::Show(Panel::Pick(_))) && w < 180. {
-            "Аккаунт"
+            crate::tr!("Аккаунт", "Account")
         } else {
             title
         };
@@ -170,12 +178,15 @@ impl App {
             let current = local.info.active == Some(user);
             let chosen = selected == Some(user);
             let license = match (access.own, access.family) {
-                (true, 0) => "Личная копия",
-                (true, _) => "Личная и Steam Family",
+                (true, 0) => crate::tr!("Личная копия", "Owned"),
+                (true, _) => crate::tr!("Личная и Steam Family", "Owned and Steam Family"),
                 _ => "Steam Family",
             };
             let note = if current {
-                format!("{license}   ·   Сейчас в Steam")
+                crate::tr_format!(
+                    "{license}   ·   Сейчас в Steam",
+                    "{license}   ·   Active in Steam"
+                )
             } else {
                 license.into()
             };
@@ -213,8 +224,15 @@ impl App {
         }
         if self.save_error {
             content = content.push(
-                self.label("Выбор сохранится только до выхода.", 12., GRAY)
-                    .wrapping(text::Wrapping::Word),
+                self.label(
+                    crate::tr!(
+                        "Выбор сохранится только до выхода.",
+                        "This choice is saved only for this session."
+                    ),
+                    12.,
+                    GRAY,
+                )
+                .wrapping(text::Wrapping::Word),
             );
         }
         content.into()
@@ -227,36 +245,124 @@ impl App {
         let g = &self.db.games[l.index];
         let remove = l.action == Action::Uninstall;
         let install = l.action == Action::Install;
-        let (title,note):(&str,String)=match l.phase{
+        let (title, note): (&str, String) = match l.phase {
             Phase::Confirm if remove && l.quick => (
-                "Удалить с этого компьютера?",
-                "Steam сразу удалит файлы игры для всех аккаунтов на этом ПК. Лицензия останется в библиотеке. Локальные данные и модификации могут быть потеряны. Это последнее подтверждение.".into()
+                crate::tr!("Удалить с этого компьютера?", "Uninstall from this PC?"),
+                crate::tr!(
+                    "Steam сразу удалит файлы игры для всех аккаунтов на этом ПК. Лицензия останется в библиотеке. Локальные данные и модификации могут быть потеряны. Это последнее подтверждение.",
+                    "Steam will immediately remove the game files for every account on this PC. You’ll keep the license, but you may lose local data and mods. This is the final confirmation."
+                ).into()
             ),
             Phase::Confirm if remove => (
-                "Удалить с этого компьютера?",
-                "Steam удалит локальные файлы для всех аккаунтов на этом ПК. Лицензия останется в библиотеке. Несохранённые в облаке данные и модификации могут быть потеряны. Подтвердите удаление в Steam.".into()
+                crate::tr!("Удалить с этого компьютера?", "Uninstall from this PC?"),
+                crate::tr!(
+                    "Steam удалит локальные файлы для всех аккаунтов на этом ПК. Лицензия останется в библиотеке. Несохранённые в облаке данные и модификации могут быть потеряны. Подтвердите удаление в Steam.",
+                    "Steam will remove the local files for every account on this PC. You’ll keep the license, but you may lose mods and data that haven’t synced to the cloud. Confirm the uninstall in Steam."
+                ).into()
             ),
             Phase::Confirm => {
-                let from=l.original.filter(|id|!self.prefs.hidden.contains(id)).map(|id|self.user_label(id));
-                let action=if let Some(user)=from {format!("Сейчас в Steam — {user}. Для смены профиля Steam перезапустится. Текущие загрузки могут прерваться.")}else{"Если Steam закрыт, GameJetty откроет его. Если вход уже начался, выберите нужный профиль в клиенте.".into()};
-                if install && l.quick { ("Сменить аккаунт для установки?",format!("{action} После входа скачивание начнётся автоматически.")) }
-                else if install { ("Сменить аккаунт для установки?",format!("{action} После входа выберите диск и подтвердите установку в Steam.")) }else{
-                    ("Перейти на другой аккаунт?",format!("{action} У аккаунтов могут быть разные сохранения. Вход и Steam Guard выполняются в Steam."))
+                let from = l.original
+                    .filter(|id| !self.prefs.hidden.contains(id))
+                    .map(|id| self.user_label(id));
+                let action = if let Some(user) = from {
+                    crate::tr_format!(
+                        "Сейчас в Steam — {user}. Для смены профиля Steam перезапустится. Текущие загрузки могут прерваться.",
+                        "Steam is signed in as {user}. Switching accounts will restart Steam and may interrupt downloads."
+                    )
+                } else {
+                    crate::tr!(
+                        "Если Steam закрыт, GameJetty откроет его. Если вход уже начался, выберите нужный профиль в клиенте.",
+                        "GameJetty will open Steam if necessary. If sign-in has already started, choose the correct account in Steam."
+                    ).into()
+                };
+                if install && l.quick {
+                    (crate::tr!("Сменить аккаунт для установки?", "Switch accounts to install?"),
+                        crate::tr_format!(
+                            "{action} После входа скачивание начнётся автоматически.",
+                            "{action} The download will start automatically after sign-in."
+                        ))
+                } else if install {
+                    (crate::tr!("Сменить аккаунт для установки?", "Switch accounts to install?"),
+                        crate::tr_format!(
+                            "{action} После входа выберите диск и подтвердите установку в Steam.",
+                            "{action} After signing in, select a drive and confirm installation in Steam."
+                        ))
+                } else {
+                    (crate::tr!("Перейти на другой аккаунт?", "Switch accounts?"),
+                        crate::tr_format!(
+                            "{action} У аккаунтов могут быть разные сохранения. Вход и Steam Guard выполняются в Steam.",
+                            "{action} Saves can differ between accounts. Sign in and complete Steam Guard in Steam."
+                        ))
                 }
             }
-            Phase::Cancelling=>("Отменяем действие…","Ждём завершения операции Steam.".into()),
-            Phase::Switching=>("Переключаем Steam…","Проверяем запущенные игры и ждём штатного завершения клиента.".into()),
-            Phase::Waiting=>("Ожидаем вход в Steam…","При необходимости выберите нужный аккаунт и подтвердите Steam Guard. После входа GameJetty продолжит автоматически.".into()),
-            Phase::Checking if remove=>("Проверяем установку…","Убеждаемся, что игра не запущена.".into()),
-            Phase::Checking if install && l.quick=>("Готовим установку…","Проверяем доступ и отправляем запрос в Steam.".into()),
-            Phase::Checking if install=>("Готовим установку…","Проверяем доступ и открываем окно Steam.".into()),
-            Phase::Checking=>("Проверяем аккаунт…","Проверяем профиль, доступ и установку игры.".into()),
-            Phase::Sent=>("Команда отправлена","Ждём подтверждения от Steam. Это окно можно закрыть.".into()),
-            Phase::Started=>("Запущено в Steam","Steam подтвердил запуск приложения.".into()),
-            Phase::Failed(msg)=>(match l.action{ Action::Play=>"Статус запуска",Action::Install=>"Установка",Action::Uninstall=>"Удаление" },msg.into())
+            Phase::Cancelling => (
+                crate::tr!("Отменяем действие…", "Cancelling…"),
+                crate::tr!("Ждём завершения операции Steam.", "Waiting for Steam to finish.").into(),
+            ),
+            Phase::Switching => (
+                crate::tr!("Переключаем Steam…", "Switching accounts…"),
+                crate::tr!(
+                    "Проверяем запущенные игры и ждём штатного завершения клиента.",
+                    "Checking for running games and waiting for Steam to close."
+                ).into(),
+            ),
+            Phase::Waiting => (
+                crate::tr!("Ожидаем вход в Steam…", "Waiting for Steam sign-in…"),
+                crate::tr!(
+                    "При необходимости выберите нужный аккаунт и подтвердите Steam Guard. После входа GameJetty продолжит автоматически.",
+                    "Select the intended account and approve Steam Guard if prompted. GameJetty will continue automatically after sign-in."
+                ).into(),
+            ),
+            Phase::Checking if remove => (
+                crate::tr!("Проверяем установку…", "Checking installation…"),
+                crate::tr!(
+                    "Убеждаемся, что игра не запущена.",
+                    "Making sure the game isn’t running."
+                ).into(),
+            ),
+            Phase::Checking if install && l.quick => (
+                crate::tr!("Готовим установку…", "Preparing installation…"),
+                crate::tr!(
+                    "Проверяем доступ и отправляем запрос в Steam.",
+                    "Checking access and sending a request to Steam."
+                ).into(),
+            ),
+            Phase::Checking if install => (
+                crate::tr!("Готовим установку…", "Preparing installation…"),
+                crate::tr!(
+                    "Проверяем доступ и открываем окно Steam.",
+                    "Checking access and opening Steam."
+                ).into(),
+            ),
+            Phase::Checking => (
+                crate::tr!("Проверяем аккаунт…", "Checking account…"),
+                crate::tr!(
+                    "Проверяем профиль, доступ и установку игры.",
+                    "Checking the profile, game access and installation."
+                ).into(),
+            ),
+            Phase::Sent => (
+                crate::tr!("Команда отправлена", "Request sent"),
+                crate::tr!(
+                    "Ждём подтверждения от Steam. Это окно можно закрыть.",
+                    "Waiting for Steam to confirm. You can close this window."
+                ).into(),
+            ),
+            Phase::Started => (
+                crate::tr!("Запущено в Steam", "Launched in Steam"),
+                crate::tr!("Steam подтвердил запуск приложения.", "Steam confirmed the launch.").into(),
+            ),
+            Phase::Failed(msg) => (
+                match l.action {
+                    Action::Play => crate::tr!("Статус запуска", "Launch status"),
+                    Action::Install => crate::tr!("Установка", "Installation"),
+                    Action::Uninstall => crate::tr!("Удаление", "Uninstall"),
+                },
+                crate::launch::message(msg).into(),
+            ),
         };
         let name = if remove {
-            format!("На диске  ·  {}", g.size)
+            crate::tr_format!("На диске  ·  {}", "On disk  ·  {}", g.size)
         } else {
             self.user_label(l.user)
         };
@@ -280,11 +386,11 @@ impl App {
         ]
         .spacing(15);
         let cancel = if l.phase.finished() || l.phase == Phase::Sent {
-            "Закрыть"
+            crate::tr!("Закрыть", "Close")
         } else if l.phase == Phase::Confirm {
-            "Отмена"
+            crate::tr!("Отмена", "Cancel")
         } else {
-            "Отменить"
+            crate::tr!("Отменить", "Cancel")
         };
         let mut buttons = row![
             gap(),
@@ -297,11 +403,11 @@ impl App {
                 self.btn(
                     self.label(
                         if remove && l.quick {
-                            "Удалить с ПК"
+                            crate::tr!("Удалить с ПК", "Uninstall")
                         } else if remove {
-                            "Перейти к удалению"
+                            crate::tr!("Перейти к удалению", "Continue in Steam")
                         } else {
-                            "Продолжить"
+                            crate::tr!("Продолжить", "Continue")
                         },
                         13.,
                         14,

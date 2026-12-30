@@ -47,7 +47,12 @@ pub(crate) fn busy() -> Result<bool, &'static str> {
         });
         activity(|| root.get_value("RunningAppID"), flags)
     }
-    check().map_err(|_| "Не удалось проверить запущенные игры Steam. Смена аккаунта отменена.")
+    check().map_err(|_| {
+        crate::tr!(
+            "Не удалось проверить запущенные игры Steam. Смена аккаунта отменена.",
+            "Couldn’t check for running Steam games. Account switch cancelled."
+        )
+    })
 }
 
 fn matches_game(id: u32, foreground: Option<u32>, running: Option<u32>) -> bool {
@@ -84,18 +89,21 @@ fn steam_exe(name: &[u16]) -> bool {
 }
 
 pub(crate) fn client_running() -> Result<bool, &'static str> {
-    const ERROR: &str = "Не удалось проверить, работает ли клиент Steam. Повторите попытку.";
+    let error = crate::tr!(
+        "Не удалось проверить, работает ли клиент Steam. Повторите попытку.",
+        "Couldn’t check whether Steam is running. Please try again."
+    );
     // SAFETY: this snapshot is read-only. The entry is a zero-initializable plain C
     // structure with the required size, and we close the valid handle once after enumeration.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return Err(ERROR);
+            return Err(error);
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let result = if Process32FirstW(snapshot, &mut entry) == 0 {
-            Err(ERROR)
+            Err(error)
         } else {
             loop {
                 if steam_exe(&entry.szExeFile) {
@@ -105,7 +113,7 @@ pub(crate) fn client_running() -> Result<bool, &'static str> {
                     break if GetLastError() == ERROR_NO_MORE_FILES {
                         Ok(false)
                     } else {
-                        Err(ERROR)
+                        Err(error)
                     };
                 }
             }

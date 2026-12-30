@@ -173,32 +173,39 @@ fn build(log: &str, root: &Path, id: u64) -> Option<Report> {
     let packages = limited(&root.join("appcache/packageinfo.vdf"), 64 << 20)?;
     parse(log, &packages, &catalog, &steam::played(root, id))
 }
-pub fn sync(id: u64) -> Result<usize, &'static str> {
-    const FAILED: &str = "Steam не вернул полный ответ. Прошлый список сохранён.";
-    const CHANGED: &str = "Аккаунт Steam изменился. Откройте нужный профиль и повторите.";
-    let (active, exe) = steam::running().ok_or(CHANGED)?;
-    let root = exe.parent().ok_or(CHANGED)?;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImportError {
+    Incomplete,
+    AccountChanged,
+    Save,
+}
+
+pub fn sync(id: u64) -> Result<usize, ImportError> {
+    let failed = ImportError::Incomplete;
+    let changed = ImportError::AccountChanged;
+    let (active, exe) = steam::running().ok_or(changed)?;
+    let root = exe.parent().ok_or(changed)?;
     if active != id
         || !steam::root().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
     {
-        return Err(CHANGED);
+        return Err(changed);
     }
-    let mut log = fs::File::open(root.join("logs/console_log.txt")).map_err(|_| FAILED)?;
-    let start = log.seek(SeekFrom::End(0)).map_err(|_| FAILED)?;
+    let mut log = fs::File::open(root.join("logs/console_log.txt")).map_err(|_| failed)?;
+    let start = log.seek(SeekFrom::End(0)).map_err(|_| failed)?;
     let mut child = crate::client_process(&exe)
         .arg("+licenses_print")
         .spawn()
-        .map_err(|_| FAILED)?;
+        .map_err(|_| failed)?;
     let mut last = start;
     let mut stable = 0;
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(180));
         if steam::active_user() != Some(id) {
-            return Err(CHANGED);
+            return Err(changed);
         }
-        let end = log.metadata().map_err(|_| FAILED)?.len();
+        let end = log.metadata().map_err(|_| failed)?.len();
         if end < start || end - start > 32 << 20 {
-            return Err(FAILED);
+            return Err(failed);
         }
         if end == last && end > start {
             stable += 1
@@ -210,20 +217,20 @@ pub fn sync(id: u64) -> Result<usize, &'static str> {
             continue;
         }
         let mut data = vec![0; (end - start) as usize];
-        log.read_exact(&mut data).map_err(|_| FAILED)?;
-        let result = build(&String::from_utf8_lossy(&data), root, id).ok_or(FAILED)?;
+        log.read_exact(&mut data).map_err(|_| failed)?;
+        let result = build(&String::from_utf8_lossy(&data), root, id).ok_or(failed)?;
         if steam::active_user() != Some(id) {
-            return Err(CHANGED);
+            return Err(changed);
         }
         if result.unresolved > 0
             && load(id).is_some_and(|old| old.games.keys().any(|a| !result.games.contains_key(a)))
         {
-            return Err(FAILED);
+            return Err(failed);
         }
-        save(id, &result).ok_or("Не удалось сохранить список на этом ПК.")?;
+        save(id, &result).ok_or(ImportError::Save)?;
         return Ok(result.games.len());
     }
-    Err(FAILED)
+    Err(failed)
 }
 #[cfg(test)]
 mod tests {

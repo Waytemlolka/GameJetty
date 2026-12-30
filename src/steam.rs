@@ -20,6 +20,7 @@ pub struct Info {
     pub found: bool,
     pub active: Option<u64>,
     pub profiles: Vec<Profile>,
+    unnamed: BTreeSet<u64>,
     pub folders: Vec<PathBuf>,
     pub problems: usize,
     pub checks: BTreeMap<u64, Comparison>,
@@ -226,6 +227,20 @@ pub fn played(root: &Path, id: u64) -> std::collections::BTreeSet<u32> {
         })
         .collect()
 }
+fn unnamed_profile(id: u64) -> String {
+    crate::tr_format!("Профиль •{:04}", "Profile •{:04}", id % 10000)
+}
+
+impl Info {
+    pub(crate) fn relocalize_profiles(&mut self) {
+        for p in &mut self.profiles {
+            if self.unnamed.contains(&p.id) {
+                p.name = unnamed_profile(p.id);
+            }
+        }
+    }
+}
+
 fn profiles(root: &Path, info: &mut Info) {
     let file = root.join("config/loginusers.vdf");
     let Some(users) = read_obj(&file, "users") else {
@@ -245,7 +260,8 @@ fn profiles(root: &Path, info: &mut Info) {
             .filter(|&c|!c.is_control() && !matches!(c,'\u{ad}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{2800}'|'\u{3164}'|'\u{feff}'|'\u{e0000}'..='\u{e007f}'))
             .take(64).collect();
         if name.trim().is_empty() {
-            name = format!("Профиль •{:04}", id % 10000)
+            info.unnamed.insert(id);
+            name = unnamed_profile(id);
         }
         info.profiles.push(Profile { id, name });
     }
@@ -383,9 +399,12 @@ fn artwork(root: &Path, id: u32, installed: bool) -> Art {
 
 pub fn disk_size(n: u64) -> String {
     match n {
-        0 => "Размер неизвестен".to_owned(),
-        n if n < 1_000_000_000 => format!("{} МБ", n.div_ceil(1_000_000)),
-        n => format!("{:.1} ГБ", n as f64 / 1e9).replace('.', ","),
+        0 => crate::tr!("Размер неизвестен", "Size unknown").to_owned(),
+        n if n < 1_000_000_000 => crate::tr_format!("{} МБ", "{} MB", n.div_ceil(1_000_000)),
+        n => crate::tr!(
+            format!("{:.1} ГБ", n as f64 / 1e9).replace('.', ","),
+            format!("{:.1} GB", n as f64 / 1e9)
+        ),
     }
 }
 

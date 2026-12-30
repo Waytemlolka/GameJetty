@@ -64,11 +64,11 @@ impl App {
 
     pub(crate) fn user_label(&self, id: u64) -> String {
         let Some(local) = &self.local else {
-            return "Профиль недоступен".into();
+            return crate::tr!("Профиль недоступен", "Profile unavailable").into();
         };
         let visible = || self.prefs.visible(&local.info.profiles);
         let Some(profile) = visible().find(|p| p.id == id) else {
-            return "Профиль недоступен".into();
+            return crate::tr!("Профиль недоступен", "Profile unavailable").into();
         };
         let name = self.prefs.name(profile);
         let key = name.trim().to_lowercase();

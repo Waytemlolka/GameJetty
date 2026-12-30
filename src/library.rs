@@ -27,7 +27,7 @@ pub struct Game {
     pub played: u64,
 }
 macro_rules! game {
-    ($id:literal,$name:literal,$accounts:expr,$installed:literal,$hours:literal,$last:literal,$size:literal,$pref:literal) => {
+    ($id:literal,$name:literal,$accounts:expr,$installed:literal,$hours:literal,$last:expr,$size:expr,$pref:literal) => {
         Game {
             id: $id,
             name: $name.into(),
@@ -38,7 +38,7 @@ macro_rules! game {
             hours: $hours,
             last: $last,
             installed_bytes: None,
-            size: format!("{} ГБ", $size),
+            size: crate::tr_format!("{} ГБ", "{} GB", $size),
             default: Some($pref),
             paths: vec![],
             played: 0,
@@ -56,6 +56,56 @@ macro_rules! game {
         }
     };
 }
+const DEMO_GROUPS: [(&str, &str); 3] = [
+    ("Пройти позже", "Play later"),
+    ("С друзьями", "With friends"),
+    ("Открытый мир", "Open world"),
+];
+
+fn demo_group(index: usize) -> &'static str {
+    let (ru, en) = DEMO_GROUPS[index];
+    crate::tr!(ru, en)
+}
+
+impl crate::App {
+    /// Update cached presentation without rescanning Steam or replacing loaded artwork.
+    pub(crate) fn relocalize_library(&mut self) {
+        if let Some(local) = &mut self.local {
+            local.info.relocalize_profiles();
+            for game in self.db.games.iter_mut().filter(|g| g.installed) {
+                game.size = crate::steam::disk_size(game.installed_bytes.unwrap_or_default());
+            }
+            return;
+        }
+
+        // Reuse only the labels from the offline fixture. The performance
+        // samples repeat its rows and never change their underlying order.
+        macro_rules! game {
+            ($id:literal,$name:literal,$accounts:expr,$installed:literal,$hours:literal,$last:expr,$size:expr,$pref:literal) => {
+                ($last, $size)
+            };
+        }
+        let labels = include!("fixture.rs");
+        for (game, (last, size)) in self.db.games.iter_mut().zip(labels.into_iter().cycle()) {
+            game.last = last;
+            game.size = crate::tr_format!("{size} ГБ", "{size} GB");
+        }
+        for (index, (ru, en)) in DEMO_GROUPS.into_iter().enumerate() {
+            let current = crate::tr!(en, ru);
+            if let Some(i) = self
+                .db
+                .org
+                .collections
+                .iter()
+                .position(|c| c.name == current)
+                && self.db.org.can_name(demo_group(index), Some(i))
+            {
+                self.db.org.collections[i].name = demo_group(index).into();
+            }
+        }
+    }
+}
+
 fn demo() -> Vec<Game> {
     Vec::from(include!("fixture.rs"))
 }
@@ -94,9 +144,9 @@ impl Default for Library {
         let org = Organization {
             favorites: ids(&[0, 2, 3, 5, 8, 11]),
             collections: vec![
-                Collection::new("Пройти позже", ids(&[2, 5, 7, 9, 10, 15, 16])),
-                Collection::new("С друзьями", ids(&[2, 12, 13, 16, 19, 22])),
-                Collection::new("Открытый мир", ids(&[0, 1, 2, 3, 5, 6, 14, 19])),
+                Collection::new(demo_group(0), ids(&[2, 5, 7, 9, 10, 15, 16])),
+                Collection::new(demo_group(1), ids(&[2, 12, 13, 16, 19, 22])),
+                Collection::new(demo_group(2), ids(&[0, 1, 2, 3, 5, 6, 14, 19])),
             ],
         };
         Self {

@@ -7,36 +7,43 @@ use iced::{Length, widget::column};
 
 fn bytes(n: u64) -> String {
     let (unit, scale) = match n {
-        0..=999 => return format!("{n} Б"),
-        1000..=999_999 => ("КБ", 1e3),
-        1_000_000..=999_999_999 => ("МБ", 1e6),
-        _ => ("ГБ", 1e9),
+        0..=999 => return crate::tr_format!("{n} Б", "{n} B"),
+        1000..=999_999 => (crate::tr!("КБ", "KB"), 1e3),
+        1_000_000..=999_999_999 => (crate::tr!("МБ", "MB"), 1e6),
+        _ => (crate::tr!("ГБ", "GB"), 1e9),
     };
-    format!("{:.1} {unit}", n as f64 / scale).replace('.', ",")
+    let amount = format!("{:.1} {unit}", n as f64 / scale);
+    if crate::i18n::english() {
+        amount
+    } else {
+        amount.replace('.', ",")
+    }
 }
 fn time_left(s: u64) -> String {
     match s {
-        0..=59 => format!("{s} с"),
-        60..=3599 => format!("{} мин {} с", s / 60, s % 60),
-        _ => format!("{} ч {} мин", s / 3600, s / 60 % 60),
+        0..=59 => crate::tr_format!("{s} с", "{s} s"),
+        60..=3599 => crate::tr_format!("{} мин {} с", "{} min {} s", s / 60, s % 60),
+        _ => crate::tr_format!("{} ч {} мин", "{} h {} min", s / 3600, s / 60 % 60),
     }
 }
 fn phase(p: Phase) -> &'static str {
     match p {
-        Phase::Downloading => "Скачивание",
-        Phase::Preparing => "Подготовка",
-        Phase::Staging => "Установка",
-        Phase::Verifying => "Проверка файлов",
-        Phase::Removing => "Удаление",
-        Phase::Queued => "В очереди",
-        Phase::Paused => "На паузе",
+        Phase::Downloading => crate::tr!("Скачивание", "Downloading"),
+        Phase::Preparing => crate::tr!("Подготовка", "Preparing"),
+        Phase::Staging => crate::tr!("Установка", "Installing"),
+        Phase::Verifying => crate::tr!("Проверка файлов", "Verifying files"),
+        Phase::Removing => crate::tr!("Удаление", "Uninstalling"),
+        Phase::Queued => crate::tr!("В очереди", "Queued"),
+        Phase::Paused => crate::tr!("На паузе", "Paused"),
     }
 }
 pub(super) fn short_status(status: &str) -> &str {
-    match status {
-        "Проверка файлов" => "Проверка",
-        _ if status.ends_with('%') => status.split_whitespace().next_back().unwrap_or(status),
-        _ => status,
+    if status == phase(Phase::Verifying) {
+        crate::tr!("Проверка", "Verifying")
+    } else if status.ends_with('%') {
+        status.split_whitespace().next_back().unwrap_or(status)
+    } else {
+        status
     }
 }
 fn percent(t: &Transfer) -> Option<u8> {
@@ -45,8 +52,10 @@ fn percent(t: &Transfer) -> Option<u8> {
         .map(|total| ((u128::from(t.done) * 100 / u128::from(total)).min(100)) as u8)
 }
 fn rate(t: &Transfer) -> String {
-    t.speed
-        .map_or_else(|| "Замеряем…".into(), |speed| format!("{}/с", bytes(speed)))
+    t.speed.map_or_else(
+        || crate::tr!("Замеряем…", "Measuring…").into(),
+        |speed| crate::tr_format!("{}/с", "{}/s", bytes(speed)),
+    )
 }
 fn eta(t: &Transfer) -> String {
     t.eta
@@ -67,15 +76,18 @@ fn pending(p: &crate::downloads::Pending) -> &'static str {
     let a = p.action;
     if p.quick {
         return if a == Action::Uninstall {
-            "Удаление…"
+            crate::tr!("Удаление…", "Uninstalling…")
         } else {
-            "Начинаем загрузку…"
+            crate::tr!("Начинаем загрузку…", "Starting download…")
         };
     }
     if a == Action::Uninstall {
-        "Подтвердите удаление в Steam"
+        crate::tr!("Подтвердите удаление в Steam", "Confirm uninstall in Steam")
     } else {
-        "Подтвердите установку в Steam"
+        crate::tr!(
+            "Подтвердите установку в Steam",
+            "Confirm installation in Steam"
+        )
     }
 }
 
@@ -89,15 +101,19 @@ impl App {
     pub(super) fn download_status(&self, id: u32) -> Option<String> {
         if let Some(t) = self.downloads.items.iter().find(|t| t.id == id) {
             return Some(match percent(t) {
-                Some(n) if t.phase == Phase::Downloading => format!("Загрузка {n}%"),
-                Some(n) if t.phase == Phase::Staging => format!("Установка {n}%"),
+                Some(n) if t.phase == Phase::Downloading => {
+                    crate::tr_format!("Загрузка {n}%", "Downloading {n}%")
+                }
+                Some(n) if t.phase == Phase::Staging => {
+                    crate::tr_format!("Установка {n}%", "Installing {n}%")
+                }
                 _ => phase(t.phase).into(),
             });
         }
         self.downloads
             .waiting
             .contains_key(&id)
-            .then(|| "Ждём Steam".into())
+            .then(|| crate::tr!("Ждём Steam", "Waiting for Steam").into())
     }
     pub(super) fn cover_progress(&self, id: u32, w: f32, h: f32, status: &str) -> El {
         let status = if w < 147. {
@@ -171,9 +187,9 @@ impl App {
                 .push(self.label(pending(action), 12., 192));
         } else {
             let title = if self.downloads.error.is_some() {
-                "Проверьте загрузки"
+                crate::tr!("Проверьте загрузки", "Check downloads")
             } else {
-                "Загрузки"
+                crate::tr!("Загрузки", "Downloads")
             };
             line = line.push(self.label(title, 12., 204));
         }
@@ -185,7 +201,7 @@ impl App {
         );
         widget::tooltip(
             btn,
-            container(self.label("Открыть загрузки", 12., WHITE))
+            container(self.label(crate::tr!("Открыть загрузки", "Open downloads"), 12., WHITE))
                 .padding(7)
                 .style(|_| surface(34, 54, CONTROL_RADIUS)),
             widget::tooltip::Position::Top,
@@ -196,7 +212,7 @@ impl App {
     }
     fn progress_text(&self, t: &Transfer, compact: bool) -> El {
         let amount = if let Some(total) = t.total {
-            format!("{} из {}", bytes(t.done), bytes(total))
+            crate::tr_format!("{} из {}", "{} of {}", bytes(t.done), bytes(total))
         } else if t.done > 0 {
             bytes(t.done)
         } else {
@@ -234,7 +250,7 @@ impl App {
                 self.label(self.download_status(id).unwrap_or_default(), 13., WHITE)
                     .font(self.face(Weight::Semibold)),
                 gap(),
-                self.label("Загрузки", 12., 186),
+                self.label(crate::tr!("Загрузки", "Downloads"), 12., 186),
                 icon("next", 13., 192)
             ]
             .spacing(6)
@@ -280,7 +296,7 @@ impl App {
         if waiting {
             body = body.push(
                 self.btn(
-                    self.label("Убрать ожидание", 12., 210),
+                    self.label(crate::tr!("Убрать ожидание", "Dismiss"), 12., 210),
                     Msg::ForgetWaiting(id),
                     0,
                     65,
@@ -319,9 +335,15 @@ impl App {
                 container(
                     column![
                         icon("dl", 26., 166),
-                        self.bold("Сейчас загрузок нет", 16.),
+                        self.bold(
+                            crate::tr!("Сейчас загрузок нет", "No active downloads"),
+                            16.
+                        ),
                         self.label(
-                            "Для установки откройте карточку игры в библиотеке.",
+                            crate::tr!(
+                                "Для установки откройте карточку игры в библиотеке.",
+                                "To install a game, open it in your library."
+                            ),
                             13.,
                             GRAY
                         )
@@ -339,27 +361,47 @@ impl App {
                 continue;
             }
             if !header {
-                body = body
-                    .push(v(5.))
-                    .push(self.label("В этом сеансе", 13., GRAY));
+                body = body.push(v(5.)).push(self.label(
+                    crate::tr!("В этом сеансе", "This session"),
+                    13.,
+                    GRAY,
+                ));
                 header = true;
             }
-            body = body.push(self.download_row(id, result, None, false));
+            body = body.push(self.download_row(id, crate::downloads::message(result), None, false));
         }
         let help = if self.local.is_none() {
-            "Демонстрационные данные. Steam не используется."
+            crate::tr!(
+                "Демонстрационные данные. Steam не используется.",
+                "Demo data. Steam is inactive in this mode."
+            )
         } else if self.downloads.waiting.values().any(|p| !p.quick) {
-            "Подтвердите действие в Steam. Если передумали, отмените его там. Убрать ожидание можно без отмены загрузки."
+            crate::tr!(
+                "Подтвердите действие в Steam. Если передумали, отмените его там. Убрать ожидание можно без отмены загрузки.",
+                "Confirm or cancel in Steam. Dismissing a pending request here won’t cancel the download."
+            )
         } else if !self.downloads.waiting.is_empty() {
-            "Ждём ответ Steam. Когда операция начнётся, статус обновится автоматически."
+            crate::tr!(
+                "Ждём ответ Steam. Когда операция начнётся, статус обновится автоматически.",
+                "Waiting for Steam. The status will update automatically when the operation starts."
+            )
         } else if count > 0 {
-            "Средняя скорость и время до конца скачивания обновляются по данным Steam с задержкой. Пауза и отмена доступны в Steam."
+            crate::tr!(
+                "Средняя скорость и время до конца скачивания обновляются по данным Steam с задержкой. Пауза и отмена доступны в Steam.",
+                "Average speed and time remaining may lag behind Steam. Pause or cancel in Steam."
+            )
         } else {
-            "Время установки зависит от диска и размера игры."
+            crate::tr!(
+                "Время установки зависит от диска и размера игры.",
+                "Installation time depends on your drive and the game size."
+            )
         };
         body = body.push(v(5.));
         if let Some(err) = self.downloads.error {
-            body = body.push(self.label(err, 13., 220).wrapping(text::Wrapping::Word));
+            body = body.push(
+                self.label(crate::downloads::message(err), 13., 220)
+                    .wrapping(text::Wrapping::Word),
+            );
         }
         let mut foot = row![
             self.label(help, 12., GRAY)
@@ -373,7 +415,7 @@ impl App {
                 self.btn(
                     row![
                         icon("steam", 16., 218),
-                        self.label("Загрузки Steam", 13., WHITE),
+                        self.label(crate::tr!("Загрузки Steam", "Steam downloads"), 13., WHITE),
                         icon("next", 13., 184)
                     ]
                     .spacing(7)

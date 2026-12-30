@@ -1,4 +1,8 @@
 #![windows_subsystem = "windows"]
+mod i18n;
+mod releases;
+mod updates;
+use i18n::Language;
 mod activity;
 mod art;
 mod catalog;
@@ -105,7 +109,7 @@ fn main() -> iced::Result {
             if app.local.is_some() {
                 "GameJetty".into()
             } else {
-                "GameJetty · Демо".into()
+                tr!("GameJetty · Демо", "GameJetty · Demo").into()
             }
         })
         .theme(Theme::Dark)
@@ -162,6 +166,7 @@ fn main() -> iced::Result {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Panel {
+    Welcome(Step),
     Closed,
     Launch,
     Downloads,
@@ -202,8 +207,21 @@ impl Panel {
         )
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Welcome,
+    Profiles,
+    Library,
+}
+
 #[derive(Clone)]
 enum Msg {
+    Language(Language),
+    CheckUpdates,
+    AutoUpdates(bool),
+    Checked(Result<Option<String>, updates::Error>),
+    ReleasePage,
+    DismissUpdate,
     Erase(storage::Scope),
     LocalOnly(bool),
     RequestArt(art::Key),
@@ -237,7 +255,7 @@ enum Msg {
 
     Refresh,
     Import(u64),
-    Imported(u64, Result<usize, &'static str>),
+    Imported(u64, Result<usize, licenses::ImportError>),
     Scanned(Arc<steam::Snapshot>),
     CopyFriendCode(u64),
     Hide(u64),
@@ -292,9 +310,40 @@ struct Local {
     scanning: bool,
     stale: bool,
     importing: bool,
-    notice: Option<String>,
+    notice: Option<Result<usize, licenses::ImportError>>,
+}
+
+impl Local {
+    fn import_notice(&self) -> Option<String> {
+        use licenses::ImportError;
+        if self.importing {
+            return Some(tr!("Получаем список из Steam…", "Fetching games from Steam…").into());
+        }
+        Some(match self.notice? {
+            Ok(n) => tr_format!(
+                "Получено из Steam · {n} до фильтрации",
+                "Received from Steam · {n} before filtering"
+            ),
+            Err(ImportError::Incomplete) => tr!(
+                "Steam не вернул полный ответ. Прошлый список сохранён.",
+                "Steam returned an incomplete response. Your previous list was kept."
+            )
+            .into(),
+            Err(ImportError::AccountChanged) => tr!(
+                "Аккаунт Steam изменился. Откройте нужный профиль и повторите.",
+                "The Steam account changed. Switch back to the intended account and try again."
+            )
+            .into(),
+            Err(ImportError::Save) => tr!(
+                "Не удалось сохранить список на этом ПК.",
+                "Couldn’t save the list on this PC."
+            )
+            .into(),
+        })
+    }
 }
 struct App {
+    releases: releases::Releases,
     art: art::Cache,
     motion: motion::Feed,
     desktop: desktop::Desktop,
@@ -328,18 +377,25 @@ impl Default for App {
 }
 impl App {
     fn start() -> (Self, Task<Msg>) {
+        let guide = std::env::args_os().any(|a| a == "--welcome");
         if std::env::args_os().any(|a| a == "--demo") {
             let size = std::env::args_os().find_map(|value| match value.to_str()? {
                 "--games=300" => Some(300),
                 "--games=1000" => Some(1000),
                 _ => None,
             });
+            let language = Language::system();
+            i18n::select(language);
             let mut app = size.map_or_else(Self::default, |count| {
                 Self::with_library(Library::sample(count))
             });
+            app.prefs.language = language;
             if std::env::args_os().any(|a| a == "--downloads") {
                 app.downloads.demo();
                 app.panel = Panel::Downloads;
+            }
+            if guide {
+                app.panel = Panel::Welcome(Step::Welcome);
             }
             return (app, Task::none());
         }
@@ -347,9 +403,18 @@ impl App {
         if std::env::args_os().any(|a| a == "--inspect-library") {
             app.inspect();
         }
+        i18n::select(app.prefs.language);
+        app.open_guide_if_needed(guide);
         let task = app.update(Msg::Refresh);
-        (app, task)
+        let release = app.check_updates(true);
+        (app, Task::batch([task, release]))
     }
+    fn open_guide_if_needed(&mut self, requested: bool) {
+        if requested || (self.file.is_some() && !self.prefs.welcome_done) {
+            self.panel = Panel::Welcome(Step::Welcome);
+        }
+    }
+
     fn local_at(file: Option<std::path::PathBuf>) -> Self {
         let mut app = Self::with_library(Library::empty());
         app.local = Some(Local::default());
@@ -381,6 +446,7 @@ impl App {
     }
     fn with_library(db: Library) -> Self {
         Self {
+            releases: releases::Releases::default(),
             motion: motion::Feed::default(),
             desktop: desktop::Desktop::default(),
             window: None,
@@ -424,6 +490,10 @@ impl App {
         }
         // Background notifications must never close menus or interrupt a dialog.
         match &msg {
+            Msg::Checked(result) => {
+                self.receive_update(result.clone());
+                return Task::none();
+            }
             Msg::RequestArt(path) => {
                 if self.window.is_some() && self.art.request(path) {
                     let path = path.clone();
@@ -536,28 +606,36 @@ impl App {
                 | Msg::RenameCollection(_)
                 | Msg::RemoveCollection(_)
         );
-        let persist = matches!(
-            &msg,
-            Msg::CoverSize(_)
-                | Msg::Appearance(_)
-                | Msg::Typeface(_)
-                | Msg::Density(_)
-                | Msg::Sidebar(_)
-                | Msg::SteamTray(_)
-                | Msg::LocalOnly(_)
-                | Msg::MinimizeAfterGame(_)
-                | Msg::CloseTray(_)
-                | Msg::QuickStorage(_)
-                | Msg::Layout(_)
-                | Msg::Resume(_)
-                | Msg::Fold(_)
-                | Msg::Toggle(_)
-                | Msg::Order(_)
-                | Msg::Choose(..)
-                | Msg::Hide(_)
-                | Msg::SaveAlias(_)
-                | Msg::Create(_)
-        );
+        let finish_guide = matches!(self.panel, Panel::Welcome(_))
+            && matches!(msg, Msg::Escape | Msg::Show(Panel::Closed));
+        if finish_guide {
+            self.prefs.welcome_done = true;
+        }
+        let persist = finish_guide
+            || matches!(
+                &msg,
+                Msg::CoverSize(_)
+                    | Msg::Language(_)
+                    | Msg::AutoUpdates(_)
+                    | Msg::Appearance(_)
+                    | Msg::Typeface(_)
+                    | Msg::Density(_)
+                    | Msg::Sidebar(_)
+                    | Msg::SteamTray(_)
+                    | Msg::LocalOnly(_)
+                    | Msg::MinimizeAfterGame(_)
+                    | Msg::CloseTray(_)
+                    | Msg::QuickStorage(_)
+                    | Msg::Layout(_)
+                    | Msg::Resume(_)
+                    | Msg::Fold(_)
+                    | Msg::Toggle(_)
+                    | Msg::Order(_)
+                    | Msg::Choose(..)
+                    | Msg::Hide(_)
+                    | Msg::SaveAlias(_)
+                    | Msg::Create(_)
+            );
         match msg {
             Msg::Opened(id, size, position) => return self.opened(id, size, position),
             Msg::Moved(id, position) => {
@@ -612,11 +690,27 @@ impl App {
                 }
             }
             Msg::ShortcutRefresh => {
-                if self.panel == Panel::Closed {
+                if matches!(self.panel, Panel::Closed | Panel::Welcome(Step::Profiles)) {
                     return self.update(Msg::Refresh);
                 }
             }
             Msg::MenuKey(key) => {
+                if let Panel::Welcome(step) = self.panel {
+                    return match (step, key) {
+                        (Step::Welcome, Named::Enter | Named::ArrowRight)
+                        | (Step::Library, Named::ArrowLeft) => {
+                            self.update(Msg::Show(Panel::Welcome(Step::Profiles)))
+                        }
+                        (Step::Profiles, Named::Enter | Named::ArrowRight) => {
+                            self.update(Msg::Show(Panel::Welcome(Step::Library)))
+                        }
+                        (Step::Profiles, Named::ArrowLeft) => {
+                            self.update(Msg::Show(Panel::Welcome(Step::Welcome)))
+                        }
+                        (Step::Library, Named::Enter) => self.update(Msg::Show(Panel::Closed)),
+                        _ => Task::none(),
+                    };
+                }
                 if let Some(tab) = self.menu {
                     let items = self.commands(tab);
                     let n = items.len();
@@ -645,6 +739,31 @@ impl App {
                     }
                 }
             }
+            Msg::Language(language) => {
+                self.prefs.language = language;
+                i18n::select(language);
+                self.relocalize_library();
+                self.privacy_note = None;
+            }
+            Msg::AutoUpdates(enabled) => {
+                if !enabled || self.can_check_updates() {
+                    self.prefs.auto_updates = enabled;
+                }
+                if !enabled {
+                    self.releases.show_notice = false;
+                }
+            }
+            Msg::CheckUpdates => return self.check_updates(false),
+            Msg::Checked(_) => unreachable!(),
+            Msg::DismissUpdate => self.releases.show_notice = false,
+            Msg::ReleasePage => {
+                if self.can_check_updates() && self.releases.version().is_some() {
+                    self.releases.show_notice = false;
+                    if let Err(e) = updates::open_releases() {
+                        self.releases.status = releases::Status::Failed(e);
+                    }
+                }
+            }
             Msg::Appearance(theme) => self.prefs.appearance = theme,
             Msg::Typeface(font) => self.prefs.typeface = font,
             Msg::Density(density) => self.prefs.density = density,
@@ -662,6 +781,7 @@ impl App {
                 self.prefs.local_only = enabled;
                 if enabled {
                     self.keep_steam_open();
+                    self.releases = releases::Releases::default();
                 }
             }
             Msg::SteamTray(enabled) => {
@@ -687,7 +807,7 @@ impl App {
                     && local.info.profiles.iter().any(|p| p.id == id)
                 {
                     local.importing = true;
-                    local.notice = Some("Получаем список из Steam…".into());
+                    local.notice = None;
                     return Task::perform(async move { licenses::sync(id) }, move |r| {
                         Msg::Imported(id, r)
                     });
@@ -696,10 +816,7 @@ impl App {
             Msg::Imported(id, result) => {
                 if let Some(local) = &mut self.local {
                     local.importing = false;
-                    local.notice = Some(match result {
-                        Ok(n) => format!("Получено из Steam · {n} до фильтрации"),
-                        Err(s) => s.into(),
-                    });
+                    local.notice = Some(result);
                     if result.is_ok() {
                         return Task::batch([self.tray_after(Some(id)), self.update(Msg::Refresh)]);
                     }
@@ -730,7 +847,12 @@ impl App {
                     if local.info.active != active && !local.importing {
                         local.notice = None;
                     }
-                    local.info.active = active
+                    local.info.active = active;
+                    if matches!(self.panel, Panel::Welcome(Step::Profiles))
+                        && active.is_some_and(|id| !local.info.profiles.iter().any(|p| p.id == id))
+                    {
+                        return self.update(Msg::Refresh);
+                    }
                 }
             }
             Msg::CopyFriendCode(id) => {
@@ -807,6 +929,7 @@ impl App {
                             _ => None,
                         };
                         self.db.refresh(data.games.clone());
+                        self.relocalize_library();
                         self.apply_visibility();
                         self.selected = self
                             .db
@@ -818,6 +941,7 @@ impl App {
                             && !matches!(
                                 self.panel,
                                 Panel::Rename(_)
+                                    | Panel::Welcome(_)
                                     | Panel::Closed
                                     | Panel::Downloads
                                     | Panel::Members(_)
@@ -860,6 +984,18 @@ impl App {
                 let changed = self.panel != panel;
                 let was_downloads = self.panel == Panel::Downloads;
                 self.panel = panel;
+                if let Panel::Welcome(step) = panel {
+                    let refresh = if step == Step::Profiles && self.local.is_some() {
+                        self.update(Msg::Refresh)
+                    } else {
+                        Task::none()
+                    };
+                    return Task::batch([
+                        operate(unfocus()),
+                        operation::snap_to("welcome", operation::RelativeOffset::START),
+                        refresh,
+                    ]);
+                }
                 if panel == Panel::Downloads || was_downloads {
                     return Task::batch([operate(unfocus()), self.wake_downloads()]);
                 }
@@ -1139,6 +1275,104 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tour_survives_scans_and_remembers_completion_or_skip() {
+        let folder = std::env::temp_dir().join(format!("gj-tour-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("settings.json");
+        let mut app = App::local_at(Some(path.clone()));
+        app.open_guide_if_needed(false);
+        assert_eq!(app.panel, Panel::Welcome(Step::Welcome));
+        let _ = app.update(Msg::Language(Language::English));
+        let _ = app.update(Msg::Appearance(Appearance::Oled));
+        assert!(!settings::Settings::load(&path).unwrap().welcome_done);
+        let _ = app.update(Msg::MenuKey(Named::Enter));
+        let _ = app.update(Msg::Scanned(Arc::new(steam::Snapshot::default())));
+        assert_eq!(app.panel, Panel::Welcome(Step::Profiles));
+        let _ = app.update(Msg::MenuKey(Named::ArrowRight));
+        assert_eq!(app.panel, Panel::Welcome(Step::Library));
+        let _ = app.update(Msg::MenuKey(Named::ArrowLeft));
+        assert_eq!(app.panel, Panel::Welcome(Step::Profiles));
+        let _ = app.update(Msg::MenuKey(Named::ArrowRight));
+        let _ = app.update(Msg::MenuKey(Named::Enter));
+        assert_eq!(app.panel, Panel::Closed);
+        let mut again = App::local_at(Some(path.clone()));
+        again.open_guide_if_needed(false);
+        assert_eq!(again.panel, Panel::Closed);
+        assert_eq!(again.prefs.appearance, Appearance::Oled);
+        assert_eq!(again.prefs.language, Language::English);
+        again.open_guide_if_needed(true);
+        assert_eq!(again.panel, Panel::Welcome(Step::Welcome));
+        let _ = again.update(Msg::Escape);
+        assert!(settings::Settings::load(&path).unwrap().welcome_done);
+        let mut inspect = App::local_at(Some(path.clone()));
+        inspect.inspect();
+        inspect.prefs.welcome_done = false;
+        inspect.open_guide_if_needed(false);
+        assert_eq!(inspect.panel, Panel::Closed);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    #[test]
+    fn switching_languages_preserves_user_input_and_reformats_game_info() {
+        let mut app = App::default();
+        let _ = app.update(Msg::Search("North".into()));
+        let _ = app.update(Msg::Star(app.db.games[0].id));
+        let old = app.db.ids(&app.query);
+        let saved_favorites = app.db.org.favorites.clone();
+        let _ = app.update(Msg::Language(Language::English));
+        assert_eq!(app.query, "North");
+        assert_eq!(app.db.ids(&app.query), old);
+        assert_eq!(app.db.games[0].size, "75 GB");
+        assert_eq!(app.db.games[16].size, "0.5 GB");
+        assert_eq!(app.db.games[0].last, "Today");
+        assert_eq!(app.db.org.collections[0].name, "Play later");
+        assert_eq!(steam::disk_size(1_500_000_000), "1.5 GB");
+        app.db.org.collections[0].name = "На выходные".into();
+        let _ = app.update(Msg::Language(Language::Russian));
+        assert_eq!(app.db.games[0].last, "Сегодня");
+        assert_eq!(app.db.org.collections[0].name, "На выходные");
+        assert_eq!(app.db.org.favorites, saved_favorites);
+    }
+
+    #[test]
+    fn inactive_and_hidden_profiles_cannot_import_from_guide() {
+        let mut app = App::with_library(Library::empty());
+        let mut local = Local::default();
+        local.info.active = Some(1);
+        for id in [1, 2] {
+            local.info.profiles.push(steam::Profile {
+                id,
+                name: format!("P{id}"),
+            });
+        }
+        app.local = Some(local);
+        app.panel = Panel::Welcome(Step::Profiles);
+        app.prefs.hidden.insert(1);
+        for id in [1, 2] {
+            let _ = app.update(Msg::Import(id));
+            assert!(!app.local.as_ref().unwrap().importing);
+        }
+        app.prefs.hidden.clear();
+        // Tasks are not executed in this unit test.
+        let _ = app.update(Msg::Import(1));
+        assert!(app.local.as_ref().unwrap().importing);
+        let _ = app.update(Msg::Language(Language::English));
+        assert_eq!(
+            app.local.as_ref().unwrap().import_notice().as_deref(),
+            Some("Fetching games from Steam…")
+        );
+        let _ = app.update(Msg::Imported(1, Err(licenses::ImportError::Save)));
+        assert_eq!(app.panel, Panel::Welcome(Step::Profiles));
+        assert_eq!(
+            app.local.as_ref().unwrap().import_notice().as_deref(),
+            Some("Couldn’t save the list on this PC.")
+        );
+        let _ = app.update(Msg::Escape);
+        assert_eq!(app.panel, Panel::Closed);
+    }
 
     #[test]
     fn friend_codes_are_account_numbers_for_public_individual_users_only() {

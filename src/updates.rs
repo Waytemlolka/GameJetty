@@ -1,0 +1,323 @@
+//! Optional update checks. A build without a release repository stays offline.
+use serde::Deserialize;
+use std::{
+    ffi::c_void,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::{
+    Win32::{
+        Networking::WinHttp::*,
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+    core::w,
+};
+
+const REPO: Option<&str> = option_env!("GAMEJETTY_REPOSITORY");
+const MAX_BODY: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Error {
+    Unconfigured,
+    Unavailable,
+    Invalid,
+}
+
+// The host and endpoint never come from the API, a settings file or user input.
+fn repository(value: Option<&str>) -> Result<&str, Error> {
+    let path = value.ok_or(Error::Unconfigured)?;
+    let (owner, project) = path.split_once('/').ok_or(Error::Unconfigured)?;
+    if !(1..=39).contains(&owner.len())
+        || owner.starts_with('-')
+        || owner.ends_with('-')
+        || !owner
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        || !(1..=100).contains(&project.len())
+        || matches!(project, "." | "..")
+        || project.ends_with(".git")
+        || !project
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    {
+        return Err(Error::Unconfigured);
+    }
+    Ok(path)
+}
+
+pub(crate) fn configured() -> bool {
+    repository(REPO).is_ok()
+}
+
+pub(crate) fn check() -> Result<Option<String>, Error> {
+    check_with(REPO, env!("CARGO_PKG_VERSION"), fetch)
+}
+
+fn check_with(
+    repo: Option<&str>,
+    current: &str,
+    request: impl FnOnce(&str) -> Result<Vec<u8>, Error>,
+) -> Result<Option<String>, Error> {
+    let path = repository(repo)?;
+    let bytes = request(&format!("/repos/{path}/releases/latest"))?;
+    if bytes.len() > MAX_BODY {
+        return Err(Error::Invalid);
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        draft: bool,
+        prerelease: bool,
+    }
+
+    let release: Release = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+    if release.draft || release.prerelease {
+        return Ok(None);
+    }
+    let tag = release
+        .tag_name
+        .strip_prefix('v')
+        .unwrap_or(&release.tag_name);
+    Ok((version(tag)? > version(current)?).then(|| tag.to_owned()))
+}
+
+fn version(tag: &str) -> Result<[u32; 3], Error> {
+    let mut parts = tag.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next().ok_or(Error::Invalid)?;
+        if !part.bytes().all(|c| c.is_ascii_digit()) || part.len() > 1 && part.starts_with('0') {
+            return Err(Error::Invalid);
+        }
+        *number = part.parse().map_err(|_| Error::Invalid)?;
+    }
+    if parts.next().is_some() {
+        return Err(Error::Invalid);
+    }
+    Ok(numbers)
+}
+
+pub(crate) fn open_releases() -> Result<(), Error> {
+    let repo = repository(REPO)?;
+    let url = wide(&format!("https://github.com/{repo}/releases"));
+    // SAFETY: the UTF-16 URL is NUL terminated for the duration of this call.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            url.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+struct Handle(*mut c_void);
+
+impl Handle {
+    fn new(raw: *mut c_void) -> Result<Self, Error> {
+        if raw.is_null() {
+            Err(Error::Unavailable)
+        } else {
+            Ok(Self(raw))
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: handles are uniquely owned and dropped child before parent.
+        unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+// Synchronous WinHTTP. Call only from the background worker.
+fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
+    let path = wide(endpoint);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // SAFETY: all handles stay alive across their synchronous calls, UTF-16
+    // arguments are NUL terminated and buffer lengths match their allocations.
+    unsafe {
+        let session = Handle::new(WinHttpOpen(
+            w!("GameJetty"),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            null(),
+            null(),
+            0,
+        ))?;
+        if WinHttpSetTimeouts(session.0, 4000, 5000, 5000, 5000) == 0 {
+            return Err(Error::Unavailable);
+        }
+        let connection = Handle::new(WinHttpConnect(session.0, w!("api.github.com"), 443, 0))?;
+        let request = Handle::new(WinHttpOpenRequest(
+            connection.0,
+            w!("GET"),
+            path.as_ptr(),
+            null(),
+            null(),
+            null(),
+            WINHTTP_FLAG_SECURE,
+        ))?;
+        let disable =
+            WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
+        if WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&raw const disable).cast(),
+            size_of::<u32>() as u32,
+        ) == 0
+            || WinHttpSendRequest(
+                request.0,
+                w!("Accept: application/vnd.github+json\r\n"),
+                u32::MAX,
+                null(),
+                0,
+                0,
+                0,
+            ) == 0
+            || WinHttpReceiveResponse(request.0, null_mut()) == 0
+        {
+            return Err(Error::Unavailable);
+        }
+
+        let mut status = 0u32;
+        let mut length = size_of::<u32>() as u32;
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            (&raw mut status).cast(),
+            &mut length,
+            null_mut(),
+        ) == 0
+            || status != 200
+        {
+            return Err(Error::Unavailable);
+        }
+
+        let mut body = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            let mut count = 0;
+            if Instant::now() >= deadline
+                || WinHttpReadData(
+                    request.0,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    &mut count,
+                ) == 0
+            {
+                return Err(Error::Unavailable);
+            }
+            if count == 0 {
+                return Ok(body);
+            }
+            if body.len() + count as usize > MAX_BODY {
+                return Err(Error::Invalid);
+            }
+            body.extend_from_slice(&buffer[..count as usize]);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn check_fixture(json: &[u8]) -> Result<Option<String>, Error> {
+    check_with(Some("example/GameJetty"), env!("CARGO_PKG_VERSION"), |_| {
+        Ok(json.to_vec())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SAMPLE: Option<&str> = Some("example/GameJetty");
+
+    #[test]
+    fn missing_or_unsafe_target_does_not_send_a_request() {
+        for repo in [
+            None,
+            Some(""),
+            Some("/repo"),
+            Some("a/.."),
+            Some("name/"),
+            Some("org/.git"),
+            Some("https://example.com/launcher"),
+            Some("a/b/c"),
+            Some("a/b?c"),
+            Some("a/#frag"),
+            Some("org/evil%2fother"),
+            Some("a/evil\0fake"),
+            Some("a/b\r\nHeader: bad"),
+        ] {
+            assert_eq!(
+                check_with(repo, "1.0.0", |_| panic!("unexpected request")),
+                Err(Error::Unconfigured)
+            );
+        }
+    }
+
+    #[test]
+    fn checks_one_stable_release_and_ignores_external_links() {
+        let latest = br#"{"tag_name":"v0.10.0","draft":false,"prerelease":false,"html_url":"https://example.com/"}"#;
+        let response = |path: &str| {
+            assert_eq!(path, "/repos/example/GameJetty/releases/latest");
+            Ok(latest.to_vec())
+        };
+        assert_eq!(
+            check_with(SAMPLE, "0.9.9", response),
+            Ok(Some("0.10.0".to_owned()))
+        );
+        assert_eq!(check_with(SAMPLE, "0.10.0", response), Ok(None));
+        assert_eq!(check_with(SAMPLE, "1.0.0", response), Ok(None));
+    }
+
+    #[test]
+    fn skip_drafts_and_previews() {
+        for response in [
+            br#"{"tag_name":"v5.0.0","draft":true,"prerelease":false}"#,
+            br#"{"tag_name":"v5.0.0","draft":false,"prerelease":true}"#,
+        ] {
+            assert_eq!(check_fixture(response), Ok(None));
+        }
+    }
+
+    #[test]
+    fn errors_do_not_claim_up_to_date() {
+        assert_eq!(
+            check_with(SAMPLE, "0.9.6", |_| Err(Error::Unavailable)),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(check_fixture(&vec![0; MAX_BODY + 1]), Err(Error::Invalid));
+        assert_eq!(check_fixture(b"not JSON"), Err(Error::Invalid));
+        assert_eq!(
+            check_fixture(br#"{"tag_name":"1.0.0"}"#),
+            Err(Error::Invalid)
+        );
+        for tag in [
+            "v2.0",
+            "v2.0.0.1",
+            "v2.0.0-beta",
+            "01.2.3",
+            "v1.+1.0",
+            "v1.4294967296.0",
+            "v1.2.3/path",
+            "vv2.3.4",
+        ] {
+            let json = serde_json::json!({"tag_name":tag,"draft":false,"prerelease":false});
+            assert_eq!(
+                check_fixture(json.to_string().as_bytes()),
+                Err(Error::Invalid)
+            );
+        }
+    }
+}

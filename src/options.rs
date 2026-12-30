@@ -1,14 +1,21 @@
 use super::*;
+use crate::{Step, i18n::Language, tr, tr_format};
 use iced::widget::column;
 
-const SECTIONS: [(Panel, &str, &str); 6] = [
-    (Panel::Options, "settings", "Основные"),
-    (Panel::Appearance, "appearance", "Внешний вид"),
-    (Panel::Steam, "people", "Аккаунты"),
-    (Panel::Library, "lib", "Библиотека"),
-    (Panel::Privacy, "drive", "Данные"),
-    (Panel::About, "info", "О программе"),
-];
+fn sections() -> [(Panel, &'static str, &'static str); 6] {
+    [
+        (Panel::Options, "settings", tr!("Основные", "General")),
+        (
+            Panel::Appearance,
+            "appearance",
+            tr!("Внешний вид", "Appearance"),
+        ),
+        (Panel::Steam, "people", tr!("Аккаунты", "Accounts")),
+        (Panel::Library, "lib", tr!("Библиотека", "Library")),
+        (Panel::Privacy, "drive", tr!("Данные", "Data")),
+        (Panel::About, "info", tr!("О программе", "About")),
+    ]
+}
 
 fn line(shade: u8) -> El {
     container(space())
@@ -22,12 +29,12 @@ impl App {
     pub(super) fn settings_window(&self) -> El {
         let colors = self.colors();
         let mut nav = column![
-            container(self.bold("Настройки", 19.)).padding([8, 10]),
+            container(self.bold(tr!("Настройки", "Settings"), 19.)).padding([8, 10]),
             v(9.)
         ]
         .spacing(3);
         let mut heading = "";
-        for (page, symbol, title) in SECTIONS {
+        for (page, symbol, title) in sections() {
             let active = self.panel == page
                 || page == Panel::Privacy
                     && matches!(self.panel, Panel::Erase(_) | Panel::Archive(..));
@@ -56,17 +63,35 @@ impl App {
             );
         }
         let note = if self.save_error && self.file.is_none() {
-            "Ошибка чтения settings.json. Проверьте файл и перезапустите GameJetty."
+            tr!(
+                "Ошибка чтения settings.json. Проверьте файл и перезапустите GameJetty.",
+                "Could not read settings.json. Check the file and restart GameJetty."
+            )
         } else if self.local.as_ref().is_some_and(|l| l.inspect) {
-            "Только просмотр. Настройки не сохраняются."
+            tr!(
+                "Только просмотр. Настройки не сохраняются.",
+                "Read-only mode. Settings will not be saved."
+            )
         } else if self.library_error {
-            "Избранное и коллекции не сохранены. Изменения действуют до выхода."
+            tr!(
+                "Избранное и коллекции не сохранены. Изменения действуют до выхода.",
+                "Favorites and collections could not be saved. Changes will be lost on exit."
+            )
         } else if self.save_error {
-            "Не удалось сохранить настройки. Изменения действуют до выхода."
+            tr!(
+                "Не удалось сохранить настройки. Изменения действуют до выхода.",
+                "Could not save settings. Changes will be lost on exit."
+            )
         } else if self.local.is_some() {
-            "Настройки сохраняются на этом ПК."
+            tr!(
+                "Настройки сохраняются на этом ПК.",
+                "Settings are saved on this PC."
+            )
         } else {
-            "Деморежим. Изменения действуют до выхода."
+            tr!(
+                "Деморежим. Изменения действуют до выхода.",
+                "Demo mode. Changes will be lost on exit."
+            )
         };
         nav = nav.push(space().height(Fill)).push(
             container(
@@ -162,8 +187,10 @@ impl App {
     fn data_page(&self) -> El {
         use crate::storage::Scope;
         let Some(local) = &self.local else {
-            return self
-                .description("В деморежиме GameJetty не читает Steam и не сохраняет изменения.");
+            return self.description(tr!(
+                "В деморежиме GameJetty не читает Steam и не сохраняет изменения.",
+                "In demo mode, GameJetty does not read Steam data or save changes."
+            ));
         };
         let divider = self.colors().divider;
         let mut body = column![].spacing(10);
@@ -171,11 +198,11 @@ impl App {
             body = body.push(self.label(note, 13., WHITE).wrapping(text::Wrapping::Word));
         }
         let mode = if local.inspect {
-            "Только просмотр"
+            tr!("Только просмотр", "Read-only mode")
         } else if self.local_only() {
-            "Только локальные данные"
+            tr!("Только локальные данные", "Local data only")
         } else {
-            "Управление Steam включено"
+            tr!("Управление Steam включено", "Steam controls enabled")
         };
         let mut mode_row = row![self.section_label("steam", mode)]
             .align_y(Center)
@@ -183,33 +210,42 @@ impl App {
         if !local.inspect {
             mode_row = mode_row
                 .push(gap())
-                .push(self.data_action("Настроить", Msg::Show(Panel::Options)));
+                .push(self.data_action(tr!("Настроить", "Configure"), Msg::Show(Panel::Options)));
         }
         let explanation = if local.inspect {
-            "Изменения не сохраняются. Чтобы управлять Steam, откройте GameJetty в обычном режиме."
+            tr!(
+                "Изменения не сохраняются. Чтобы управлять Steam, откройте GameJetty в обычном режиме.",
+                "Changes will not be saved. Restart GameJetty in normal mode to control Steam."
+            )
         } else if self.local_only() {
-            "Для обновления списков, установки и запуска игр разрешите управление Steam в разделе «Основные»."
+            tr!(
+                "Для обновления списков, установки и запуска игр разрешите управление Steam в разделе «Основные».",
+                "Enable Steam controls in General to refresh accounts, install games and play."
+            )
         } else {
-            "Библиотеки и настройки хранятся на этом ПК. По вашей команде клиент Steam может подключаться к сети и вести свой журнал."
+            tr!(
+                "Библиотеки и настройки хранятся на этом ПК. По вашей команде клиент Steam может подключаться к сети и вести свой журнал.",
+                "Libraries and settings stay on this PC. Steam may go online and record activity when you use it."
+            )
         };
         body = body
             .push(mode_row)
             .push(self.description(explanation))
             .push(v(2.))
-            .push(self.section_label("people", "Данные профилей"))
+            .push(self.section_label("people", tr!("Данные профилей", "Account data")))
             .push(line(divider));
         let saved = self.saved_users();
         if saved.is_empty() {
             body = body.push(self.description(if local.scanning {
-                "Идёт проверка…"
+                tr!("Идёт проверка…", "Checking…")
             } else {
-                "Сохранённых данных профилей нет."
+                tr!("Сохранённых данных профилей нет.", "No saved account data.")
             }));
         }
         for id in saved {
             let hidden = self.prefs.hidden.contains(&id);
             let name = if hidden {
-                "Скрытый профиль".into()
+                tr!("Скрытый профиль", "Hidden account").into()
             } else if self.profile(id).is_some() {
                 self.user_label(id)
             } else {
@@ -217,18 +253,27 @@ impl App {
                     .aliases
                     .get(&id)
                     .cloned()
-                    .unwrap_or_else(|| "Профиль Steam".into())
+                    .unwrap_or_else(|| tr!("Профиль Steam", "Steam account").into())
             };
             let status = if local.info.damaged.contains(&id) {
-                "Не удалось прочитать файл".into()
+                tr!("Не удалось прочитать файл", "Could not read file").into()
             } else if hidden {
-                "Скрыт в GameJetty".into()
+                tr!("Скрыт в GameJetty", "Hidden in GameJetty").into()
             } else if let Some(r) = self.archive(id) {
-                format!("Нет входа  ·  {} поз.", r.games.len())
+                tr_format!(
+                    "Нет входа  ·  {} поз.",
+                    "Signed out  ·  Items · {}",
+                    r.games.len()
+                )
             } else if let Some(r) = local.info.reports.get(&id) {
-                format!("{} поз.  ·  {}", r.games.len(), super::age(r.age_seconds))
+                tr_format!(
+                    "{} поз.  ·  {}",
+                    "Items · {}  ·  {}",
+                    r.games.len(),
+                    super::age(r.age_seconds)
+                )
             } else {
-                "Сохранены настройки".into()
+                tr!("Сохранены настройки", "Settings saved").into()
             };
             let title = column![
                 self.label(name, 14., WHITE)
@@ -240,25 +285,32 @@ impl App {
             .spacing(3);
             let mut item = row![title].spacing(8).align_y(Center);
             if self.archive(id).is_some() {
-                item =
-                    item.push(self.data_action("Список AppID", Msg::Show(Panel::Archive(id, 0))));
+                item = item.push(self.data_action(
+                    tr!("Список AppID", "View AppIDs"),
+                    Msg::Show(Panel::Archive(id, 0)),
+                ));
             }
             if !local.inspect {
-                item = item
-                    .push(self.data_action("Забыть…", Msg::Show(Panel::Erase(Scope::Profile(id)))));
+                item = item.push(self.data_action(
+                    tr!("Забыть…", "Forget…"),
+                    Msg::Show(Panel::Erase(Scope::Profile(id))),
+                ));
             }
             body = body.push(item).push(line(divider));
         }
         if !local.inspect {
             let actions = row![
-                self.section_label("drive", "Все данные GameJetty"),
+                self.section_label("drive", tr!("Все данные GameJetty", "All GameJetty data")),
                 gap(),
-                self.data_action("Очистить…", Msg::Show(Panel::Erase(Scope::All)))
+                self.data_action(
+                    tr!("Очистить…", "Clear…"),
+                    Msg::Show(Panel::Erase(Scope::All))
+                )
             ]
             .spacing(10)
             .align_y(Center);
             body = body.push(v(2.)).push(actions).push(self.description(
-                "Очистка удалит настройки, списки игр, избранное и коллекции. Файлы Steam и установленные игры сохранятся.",
+                tr!("Очистка удалит настройки, списки игр, избранное и коллекции. Файлы Steam и установленные игры сохранятся.", "This removes preferences, game lists, favorites and collections. Your Steam files and installed games will stay on this PC."),
             ));
         }
         body.into()
@@ -267,23 +319,34 @@ impl App {
         use crate::storage::Scope;
         let (heading, details, verb) = match which {
             Scope::All => (
-                "Очистить данные GameJetty?".into(),
-                "Будут удалены настройки, локальные списки игр всех профилей, избранное и коллекции. GameJetty закроется. При следующем открытии программа заново найдёт профили и установленные игры.",
-                "Очистить и выйти",
+                tr!("Очистить данные GameJetty?", "Clear GameJetty data?").into(),
+                tr!(
+                    "Будут удалены настройки, локальные списки игр всех профилей, избранное и коллекции. GameJetty закроется. При следующем открытии программа заново найдёт профили и установленные игры.",
+                    "This will delete your preferences, offline game lists for all accounts, favorites and collections. GameJetty will close and detect accounts and installed games again on next launch."
+                ),
+                tr!("Очистить и выйти", "Clear and exit"),
             ),
             Scope::Profile(id) => (
-                format!("Забыть профиль •••• {:04}?", id % 10_000),
-                "Будут удалены локальный список игр, имя и настройки запуска этого профиля. Избранное, коллекции и другие аккаунты сохранятся. Профиль останется виден, пока он есть в Steam.",
-                "Забыть профиль",
+                tr_format!(
+                    "Забыть профиль •••• {:04}?",
+                    "Forget account •••• {:04}?",
+                    id % 10_000
+                ),
+                tr!(
+                    "Будут удалены локальный список игр, имя и настройки запуска этого профиля. Избранное, коллекции и другие аккаунты сохранятся. Профиль останется виден, пока он есть в Steam.",
+                    "This removes the local game list, nickname and launch preferences for this account. It stays in Steam. Your favorites, collections and other accounts will be kept."
+                ),
+                tr!("Забыть профиль", "Forget account"),
             ),
         };
         let mut body = column![
             self.bold(heading, 18.)
                 .wrapping(text::Wrapping::WordOrGlyph),
             self.description(details),
-            self.description(
-                "Это действие нельзя отменить. Файлы Steam и сами игры останутся на месте."
-            ),
+            self.description(tr!(
+                "Это действие нельзя отменить. Файлы Steam и сами игры останутся на месте.",
+                "This cannot be undone. Your Steam files and installed games will stay on this PC."
+            )),
             line(self.colors().divider)
         ]
         .spacing(14);
@@ -300,19 +363,22 @@ impl App {
         body.push(
             actions
                 .push(gap())
-                .push(self.data_action("Отмена", Msg::Show(Panel::Privacy))),
+                .push(self.data_action(tr!("Отмена", "Cancel"), Msg::Show(Panel::Privacy))),
         )
         .into()
     }
     fn archive_page(&self, id: u64, page: usize) -> El {
         const PER_PAGE: usize = 24;
         let Some(saved) = self.archive(id) else {
-            return self.description("Список недоступен. Вернитесь в раздел «Данные».");
+            return self.description(tr!(
+                "Список недоступен. Вернитесь в раздел «Данные».",
+                "The list is unavailable. Go back to Data."
+            ));
         };
         let pages = saved.games.len().div_ceil(PER_PAGE).max(1);
         let page = page.min(pages - 1);
         let mut nav = row![
-            self.data_action("К данным", Msg::Show(Panel::Privacy)),
+            self.data_action(tr!("К данным", "Back to Data"), Msg::Show(Panel::Privacy)),
             gap()
         ]
         .align_y(Center)
@@ -328,14 +394,14 @@ impl App {
         }
         let mut body=column![
             nav,
-            self.bold(format!("Снимок •••• {:04}  ·  {}",id%10000,super::age(saved.age_seconds)),15.),
-            self.description("Steam не подтвердил профиль. В локальном списке могут быть скрытые позиции. Для запуска войдите в Steam и обновите библиотеку."),
+            self.bold(tr_format!("Снимок •••• {:04}  ·  {}", "Snapshot •••• {:04}  ·  {}",id%10000,super::age(saved.age_seconds)),15.),
+            self.description(tr!("Steam не подтвердил профиль. В локальном списке могут быть скрытые позиции. Для запуска войдите в Steam и обновите библиотеку.", "Steam could not confirm this account. This list may include hidden titles. Sign in to Steam and refresh your library to play.")),
             line(self.colors().divider)
         ].spacing(10);
         for (app, access) in saved.games.iter().skip(page * PER_PAGE).take(PER_PAGE) {
             let label = match (access.own, access.family > 0) {
-                (true, true) => "Своя и Steam Family",
-                (true, false) => "Своя",
+                (true, true) => tr!("Своя и Steam Family", "Owned and Steam Family"),
+                (true, false) => tr!("Своя", "Owned"),
                 _ => "Steam Family",
             };
             body = body.push(row![
@@ -360,9 +426,15 @@ impl App {
         .align_y(Center)
         .spacing(10);
         let note = if self.local.is_some() {
-            "Здесь собраны личные и семейные игры из локальных списков Steam. В карточке игры можно выбрать аккаунт для запуска. Результат сверки GJCheck доступен в разделе «Аккаунты»."
+            tr!(
+                "Здесь собраны личные и семейные игры из локальных списков Steam. В карточке игры можно выбрать аккаунт для запуска. Результат сверки GJCheck доступен в разделе «Аккаунты».",
+                "Explore your own games and those shared by Steam Family. Choose a launch account on the game page. See Accounts for GJCheck results."
+            )
         } else {
-            "В деморежиме используются вымышленные игры и аккаунты. GameJetty не сканирует Steam."
+            tr!(
+                "В деморежиме используются вымышленные игры и аккаунты. GameJetty не сканирует Steam.",
+                "Demo mode uses fictional games and accounts. GameJetty does not scan Steam."
+            )
         };
         column![
             container(product)
@@ -370,21 +442,122 @@ impl App {
                 .width(Fill)
                 .style(move |_| surface(colors.raised, colors.edge, PANEL_RADIUS)),
             self.description(note),
+            self.data_action(
+                tr!("Пройти знакомство", "Take the tour"),
+                Msg::Show(Panel::Welcome(Step::Welcome))
+            ),
             line(colors.edge),
-            self.section_label("appearance", "Шрифты"),
-            self.description(
-                "Geist и Inter распространяются по лицензии SIL Open Font License 1.1."
-            )
+            self.update_options(),
+            line(colors.edge),
+            self.section_label("appearance", tr!("Шрифты", "Fonts")),
+            self.description(tr!(
+                "Geist и Inter распространяются по лицензии SIL Open Font License 1.1.",
+                "Geist and Inter are licensed under the SIL Open Font License 1.1."
+            ))
         ]
         .spacing(14)
         .into()
     }
+    fn update_options(&self) -> El {
+        use crate::releases::Status;
+        use crate::updates::Error;
+        let mut body = column![].spacing(8);
+        let mut heading = row![
+            self.section_label("refresh", tr!("Обновления", "Updates")),
+            gap()
+        ]
+        .align_y(Center);
+        if !self.can_check_updates() {
+            return body.push(heading).push(self.description(
+                if self.local_only() || self.local.is_none() {
+                    tr!("Проверка доступна в обычном режиме с разрешённым управлением Steam.", "To check for updates, open GameJetty in normal mode with Steam controls enabled.")
+                } else {
+                    tr!("Проверьте доступ к настройкам и перезапустите GameJetty.", "Check access to preferences and restart GameJetty.")
+                }
+            )).into();
+        }
+        let status = &self.releases.status;
+        if *status != Status::Checking {
+            heading = heading.push(self.data_action(
+                tr!("Проверить обновления", "Check for updates"),
+                Msg::CheckUpdates,
+            ));
+        }
+        body = body.push(heading);
+        let note = match status {
+            Status::Idle if !crate::updates::configured() => tr!(
+                "Проверка станет доступна после подключения репозитория GameJetty на GitHub.",
+                "Update checks will be available once the GameJetty GitHub repository is linked."
+            ),
+            Status::Idle => tr!(
+                "Проверять новые версии на GitHub можно вручную или при запуске.",
+                "Check GitHub for new versions manually or at startup."
+            ),
+            Status::Checking => tr!("Проверяем GitHub…", "Checking GitHub…"),
+            Status::Current => tr!("У вас последняя версия.", "GameJetty is up to date."),
+            Status::Failed(Error::Unconfigured) => tr!(
+                "Адрес релизов ещё не задан. Запрос не отправлен.",
+                "No release repository is configured. No request was sent."
+            ),
+            Status::Failed(Error::Unavailable) => tr!(
+                "GitHub или релиз недоступен. Попробуйте позже.",
+                "GitHub or the release is unavailable. Try again later."
+            ),
+            Status::Failed(Error::Invalid) => tr!(
+                "Не удалось прочитать версию релиза.",
+                "Could not read the release version."
+            ),
+            Status::Available(version) => {
+                body = body.push(
+                    row![
+                        self.bold(
+                            tr_format!("Доступна v{version}", "Version {version} available"),
+                            14.
+                        ),
+                        gap(),
+                        self.data_action(
+                            tr!("Открыть на GitHub", "View on GitHub"),
+                            Msg::ReleasePage
+                        )
+                    ]
+                    .align_y(Center),
+                );
+                tr!(
+                    "Загрузите обновление со страницы релизов.",
+                    "Download the update from the releases page."
+                )
+            }
+        };
+        let auto = self.prefs.auto_updates;
+        let toggle = self.data_action(
+            if auto {
+                tr!("Вкл", "On")
+            } else {
+                tr!("Выкл", "Off")
+            },
+            Msg::AutoUpdates(!auto),
+        );
+        body.push(self.description(note))
+            .push(row![self.label(tr!("Уведомлять при запуске", "Notify at startup"), 14., WHITE), gap(),toggle].align_y(Center))
+            .push(self.description(tr!(
+                "Не чаще раза в сутки. GitHub видит ваш IP. Данные Steam не отправляются. Установка только вручную.",
+                "At most once a day. GitHub sees your IP address. No Steam data is sent. Installation is manual."
+            ))).into()
+    }
     pub(super) fn friend_button(&self, id: u64) -> El {
         let copied = self.copied_friend == Some(id);
         let (symbol, caption, hint) = if copied {
-            ("check", "Готово", "Код друга скопирован")
+            (
+                "check",
+                tr!("Готово", "Copied"),
+                tr!("Код друга скопирован", "Friend code copied"),
+            )
         } else {
-            ("copy", "Код друга", "Скопировать код друга")
+            (
+                "copy",
+                tr!("Код друга", "Friend code"),
+                tr!("Скопировать код друга", "Copy friend code"),
+            )
         };
         let wide = self.size.width >= 950.;
         let colors = self.colors();
@@ -414,19 +587,24 @@ impl App {
 
     fn accounts_page(&self) -> El {
         let Some(local) = &self.local else {
-            return self.description("В деморежиме используются примеры аккаунтов. Чтобы увидеть свои профили Steam, откройте GameJetty в обычном режиме.");
+            return self.description(tr!("В деморежиме используются примеры аккаунтов. Чтобы увидеть свои профили Steam, откройте GameJetty в обычном режиме.", "This demo uses sample accounts. Start GameJetty in normal mode to see your Steam accounts."));
         };
         let colors = self.colors();
         let mut body = column![].spacing(9);
         let status = if local.scanning {
-            "Идёт сканирование…".into()
+            tr!("Идёт сканирование…", "Scanning…").into()
         } else if local.stale {
-            "Не удалось обновить. Показаны предыдущие данные.".into()
+            tr!(
+                "Не удалось обновить. Показаны предыдущие данные.",
+                "Refresh failed. Showing previous data."
+            )
+            .into()
         } else if !local.info.found {
-            "Steam не найден".into()
+            tr!("Steam не найден", "Steam not found").into()
         } else {
-            format!(
+            tr_format!(
                 "Установлено на ПК   ·   {}",
+                "Installed on this PC   ·   {}",
                 self.db.count(Filter::Installed)
             )
         };
@@ -441,12 +619,19 @@ impl App {
             .spacing(10),
         );
         if !local.info.archives.is_empty() || !local.info.damaged.is_empty() {
-            body = body
-                .push(self.data_action("Недоступные профили и файлы", Msg::Show(Panel::Privacy)));
+            body = body.push(self.data_action(
+                tr!(
+                    "Недоступные профили и файлы",
+                    "Unavailable accounts and files"
+                ),
+                Msg::Show(Panel::Privacy),
+            ));
         }
         if self.local_only() {
-            body =
-                body.push(self.data_action("Только локальные данные", Msg::Show(Panel::Privacy)));
+            body = body.push(self.data_action(
+                tr!("Только локальные данные", "Local data only"),
+                Msg::Show(Panel::Privacy),
+            ));
         } else if let Some(active) = local
             .info
             .active
@@ -455,11 +640,11 @@ impl App {
         {
             let name = self.prefs.name(active);
             let action = if local.importing {
-                "Получаем игры…"
+                tr!("Получаем игры…", "Fetching games…")
             } else if local.info.reports.contains_key(&active.id) {
-                "Обновить игры"
+                tr!("Обновить игры", "Refresh games")
             } else {
-                "Загрузить игры"
+                tr!("Загрузить игры", "Import games")
             };
             let button = self
                 .btn(
@@ -474,18 +659,24 @@ impl App {
                     colors.divider + 17,
                 )
                 .width(Fill);
-            let hint = "Steam выполнит licenses_print и запишет ответ в свой журнал. GameJetty сохранит на ПК только AppID и тип доступа.";
+            let hint = tr!(
+                "Steam выполнит licenses_print и запишет ответ в свой журнал. GameJetty сохранит на ПК только AppID и тип доступа.",
+                "Steam will run licenses_print and log the results. GameJetty only saves AppIDs and access types on this PC."
+            );
             body = body
                 .push(button)
                 .push(self.label(hint, 12., GRAY).wrapping(text::Wrapping::Word));
         } else {
             body = body.push(self.label(
-                "Войдите в видимый аккаунт Steam для загрузки игр.",
+                tr!(
+                    "Войдите в видимый аккаунт Steam для загрузки игр.",
+                    "Sign in to a visible Steam account to import games."
+                ),
                 13.,
                 219,
             ))
         }
-        if let Some(note) = &local.notice {
+        if let Some(note) = local.import_notice() {
             body = body.push(
                 self.label(note, 13., WHITE)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -494,11 +685,11 @@ impl App {
         body = body
             .push(self.steam_profiles(false))
             .push(v(2.))
-            .push(self.description("В профиле видны личные и семейные игры. В «Ещё на ПК» отдельно посчитаны установки без подтверждённого доступа. Steam учитывает их в GJCheck."));
+            .push(self.description(tr!("В профиле видны личные и семейные игры. В «Ещё на ПК» отдельно посчитаны установки без подтверждённого доступа. Steam учитывает их в GJCheck.", "Accounts show owned and shared games. Other installations without confirmed access count separately toward GJCheck.")));
         if !local.info.folders.is_empty() {
             body = body
                 .push(v(4.))
-                .push(self.section_label("drive", "Папки библиотек"));
+                .push(self.section_label("drive", tr!("Папки библиотек", "Library folders")));
         }
         for path in &local.info.folders {
             body = body.push(
@@ -513,8 +704,9 @@ impl App {
         if local.info.problems > 0 {
             body = body.push(
                 self.label(
-                    format!(
+                    tr_format!(
                         "Пропущено недоступных или неполных записей: {}",
+                        "Skipped incomplete or unavailable entries · {}",
                         local.info.problems
                     ),
                     13.,
@@ -577,7 +769,10 @@ impl Setting {
         Self::new(
             name,
             hint,
-            [("Показывать", action.clone()), ("Скрывать", action)],
+            [
+                (tr!("Показывать", "Show"), action.clone()),
+                (tr!("Скрывать", "Hide"), action),
+            ],
             usize::from(!shown),
         )
     }
@@ -589,17 +784,26 @@ impl App {
         match self.panel {
             Panel::Appearance => vec![
                 Setting::new(
-                    "Тема",
-                    "Цвет фона библиотеки и меню.",
+                    tr!("Тема", "Theme"),
+                    tr!(
+                        "Цвет фона библиотеки и меню.",
+                        "Background colors for the library and menus."
+                    ),
                     [
-                        ("Тёмно-серая", Msg::Appearance(Appearance::Dark)),
+                        (
+                            tr!("Тёмно-серая", "Dark gray"),
+                            Msg::Appearance(Appearance::Dark),
+                        ),
                         ("OLED Black", Msg::Appearance(Appearance::Oled)),
                     ],
                     usize::from(p.appearance == Appearance::Oled),
                 ),
                 Setting::new(
-                    "Шрифт",
-                    "Для меню, названий игр и подписей.",
+                    tr!("Шрифт", "Font"),
+                    tr!(
+                        "Для меню, названий игр и подписей.",
+                        "Used for menus, titles and labels."
+                    ),
                     [
                         ("Geist", Msg::Typeface(Typeface::Geist)),
                         ("Inter", Msg::Typeface(Typeface::Inter)),
@@ -607,11 +811,17 @@ impl App {
                     usize::from(p.typeface == Typeface::Inter),
                 ),
                 Setting::new(
-                    "Размер интерфейса",
-                    "Высота строк и отступы между элементами.",
+                    tr!("Размер интерфейса", "Interface density"),
+                    tr!(
+                        "Высота строк и отступы между элементами.",
+                        "Row height and spacing between items."
+                    ),
                     [
-                        ("Компактный", Msg::Density(Density::Compact)),
-                        ("Стандартный", Msg::Density(Density::Standard)),
+                        (tr!("Компактный", "Compact"), Msg::Density(Density::Compact)),
+                        (
+                            tr!("Стандартный", "Standard"),
+                            Msg::Density(Density::Standard),
+                        ),
                     ],
                     usize::from(!self.compact()),
                 ),
@@ -619,77 +829,89 @@ impl App {
             Panel::Options => {
                 let mut rows = vec![
                     Setting::new(
-                        "Управление Steam",
-                        "В локальном режиме доступны просмотр и коллекции. Команды Steam отключены.",
+                        tr!("Язык", "Language"),
+                        tr!("Меняется сразу во всём приложении.", "Applies immediately throughout the app."),
                         [
-                            ("Разрешено", Msg::LocalOnly(false)),
-                            ("Только локально", Msg::LocalOnly(true)),
+                            ("Русский", Msg::Language(Language::Russian)),
+                            ("English", Msg::Language(Language::English)),
+                        ],
+                        usize::from(p.language == Language::English),
+                    ).group("settings", tr!("Интерфейс", "Interface")),
+                    Setting::new(
+                        tr!("Управление Steam", "Steam controls"),
+                        tr!("В локальном режиме доступны просмотр и коллекции. Команды Steam и проверка обновлений отключены.", "Local mode lets you browse and manage collections. Steam commands and update checks are off."),
+                        [
+                            (tr!("Разрешено", "Enabled"), Msg::LocalOnly(false)),
+                            (tr!("Только локально", "Local only"), Msg::LocalOnly(true)),
                         ],
                         usize::from(self.local_only()),
                     ).group("steam", "Steam"),
                     Setting::new(
-                        "Установка и удаление",
-                        "Быстрая установка начинается сразу. Удаление нужно подтвердить в GameJetty.",
+                        tr!("Установка и удаление", "Install and uninstall"),
+                        tr!("Быстрая установка начинается сразу. Удаление нужно подтвердить в GameJetty.", "Quick installs start immediately. Confirm uninstall requests in GameJetty."),
                         [
-                            ("Быстро", Msg::QuickStorage(true)),
-                            ("Через Steam", Msg::QuickStorage(false)),
+                            (tr!("Быстро", "Quick"), Msg::QuickStorage(true)),
+                            (tr!("Через Steam", "Via Steam"), Msg::QuickStorage(false)),
                         ],
                         usize::from(!p.quick_storage),
                     ),
                     Setting::new(
-                        "Сворачивать Steam в трей",
-                        "При открытии GameJetty и после команд, если управление Steam разрешено.",
+                        tr!("Сворачивать Steam в трей", "Minimize Steam to tray"),
+                        tr!("При открытии GameJetty и после команд, если управление Steam разрешено.", "On startup and after commands when Steam controls are enabled."),
                         [
-                            ("Вкл", Msg::SteamTray(true)),
-                            ("Выкл", Msg::SteamTray(false)),
+                            (tr!("Вкл", "On"), Msg::SteamTray(true)),
+                            (tr!("Выкл", "Off"), Msg::SteamTray(false)),
                         ],
                         usize::from(!p.steam_tray),
                     ),
                     Setting::new(
-                        "Кнопка «×»",
-                        "Кнопка «−» всегда сворачивает окно на панель задач.",
+                        tr!("Кнопка «×»", "Close button (×)"),
+                        tr!("Кнопка «−» всегда сворачивает окно на панель задач.", "The minimize button (−) always sends the window to the taskbar."),
                         [
-                            ("В трей", Msg::CloseTray(true)),
-                            ("Выйти", Msg::CloseTray(false)),
+                            (tr!("В трей", "To tray"), Msg::CloseTray(true)),
+                            (tr!("Выйти", "Exit"), Msg::CloseTray(false)),
                         ],
                         usize::from(!p.close_to_tray),
-                    ).group("screen", "Окно и запуск игр"),
+                    ).group("screen", tr!("Окно и запуск игр", "Window and game launch")),
                     Setting::new(
-                        "После запуска игры",
-                        "Что делать с окном GameJetty, когда Steam подтвердит запуск.",
+                        tr!("После запуска игры", "After launching a game"),
+                        tr!("Что делать с окном GameJetty, когда Steam подтвердит запуск.", "What to do with GameJetty once Steam confirms the launch."),
                         [
-                            ("На панель задач", Msg::MinimizeAfterGame(true)),
-                            ("Оставить окно", Msg::MinimizeAfterGame(false)),
+                            (tr!("На панель задач", "To taskbar"), Msg::MinimizeAfterGame(true)),
+                            (tr!("Оставить окно", "Keep open"), Msg::MinimizeAfterGame(false)),
                         ],
                         usize::from(!p.minimize_after_game),
                     ),
                     Setting::new(
-                        "Быстрый запуск",
-                        "Последняя игра над разделом «Все игры».",
+                        tr!("Быстрый запуск", "Quick launch"),
+                        tr!("Последняя игра над разделом «Все игры».", "Show the last game above All games."),
                         [
-                            ("Скрыть", Msg::Resume(0)),
-                            ("Строка", Msg::Resume(1)),
-                            ("Баннер", Msg::Resume(2)),
+                            (tr!("Скрыть", "Hide"), Msg::Resume(0)),
+                            (tr!("Строка", "Compact row"), Msg::Resume(1)),
+                            (tr!("Баннер", "Banner"), Msg::Resume(2)),
                         ],
                         p.resume,
                     ),
                     Setting::visibility(
-                        "Видимость панели",
-                        "В узком окне панель открывается кнопкой у поиска.",
+                        tr!("Видимость панели", "Sidebar visibility"),
+                        tr!("В узком окне панель открывается кнопкой у поиска.", "In narrow windows, use the button next to search."),
                         p.sidebar,
                         Msg::Sidebar(!p.sidebar),
-                    ).group("sidebar", "Боковая панель"),
+                    ).group("sidebar", tr!("Боковая панель", "Sidebar")),
                 ];
                 for (i, hint) in [
-                    "Все игры, установленные и избранное.",
-                    "Папки с выбранными играми.",
-                    "Профили и их библиотеки.",
+                    tr!(
+                        "Все игры, установленные и избранное.",
+                        "All games, installed games and favorites."
+                    ),
+                    tr!("Папки с выбранными играми.", "Folders of selected games."),
+                    tr!("Профили и их библиотеки.", "Accounts and their libraries."),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     rows.push(Setting::visibility(
-                        GROUPS[i],
+                        group_names()[i],
                         hint,
                         p.enabled[i],
                         Msg::Toggle(i),
@@ -699,26 +921,38 @@ impl App {
             }
             Panel::Library => {
                 let mut order = vec![
-                    ("Сначала недавние", Msg::Order(Sort::Recent)),
-                    ("По названию", Msg::Order(Sort::Name)),
+                    (
+                        tr!("Сначала недавние", "Most recent"),
+                        Msg::Order(Sort::Recent),
+                    ),
+                    (tr!("По названию", "Name"), Msg::Order(Sort::Name)),
                 ];
                 if self.local.is_none() {
-                    order.push(("По времени", Msg::Order(Sort::Hours)))
+                    order.push((tr!("По времени", "Playtime"), Msg::Order(Sort::Hours)))
                 }
                 vec![
                     Setting::new(
-                        "Режим просмотра",
-                        "Сетка обложек или список с описанием.",
-                        [("Сетка", Msg::Layout(false)), ("Список", Msg::Layout(true))],
+                        tr!("Режим просмотра", "Library view"),
+                        tr!(
+                            "Сетка обложек или список с описанием.",
+                            "Cover grid or list with details."
+                        ),
+                        [
+                            (tr!("Сетка", "Grid"), Msg::Layout(false)),
+                            (tr!("Список", "List"), Msg::Layout(true)),
+                        ],
                         usize::from(p.list),
                     ),
                     Setting::new(
-                        "Размер обложек",
-                        "Выбор размера включает сетку.",
+                        tr!("Размер обложек", "Cover size"),
+                        tr!(
+                            "Выбор размера включает сетку.",
+                            "Selecting a size switches to grid view."
+                        ),
                         [
-                            ("Маленькие", Msg::CoverSize(CoverSize::Small)),
-                            ("Обычные", Msg::CoverSize(CoverSize::Normal)),
-                            ("Крупные", Msg::CoverSize(CoverSize::Large)),
+                            (tr!("Маленькие", "Small"), Msg::CoverSize(CoverSize::Small)),
+                            (tr!("Обычные", "Medium"), Msg::CoverSize(CoverSize::Normal)),
+                            (tr!("Крупные", "Large"), Msg::CoverSize(CoverSize::Large)),
                         ],
                         match p.cover_size {
                             CoverSize::Small => 0,
@@ -727,8 +961,11 @@ impl App {
                         },
                     ),
                     Setting::new(
-                        "Сортировка",
-                        "В каком порядке показывать игры.",
+                        tr!("Сортировка", "Sort order"),
+                        tr!(
+                            "В каком порядке показывать игры.",
+                            "How to order games and apps."
+                        ),
                         order,
                         match self.db.sort {
                             Sort::Recent => 0,
@@ -910,10 +1147,16 @@ impl App {
         let mut base = column![].width(Fill).spacing(9);
         match self.panel {
             Panel::Appearance => {
-                base = base.push(self.description("Выберите тему, шрифт и размер элементов."))
+                base = base.push(self.description(tr!(
+                    "Выберите тему, шрифт и размер элементов.",
+                    "Choose a theme, font and interface density."
+                )))
             }
             Panel::Library => {
-                base = base.push(self.description("Выберите, как показывать игры и программы."))
+                base = base.push(self.description(tr!(
+                    "Выберите, как показывать игры и программы.",
+                    "Choose how games and apps are displayed."
+                )))
             }
             _ => (),
         }
@@ -935,8 +1178,10 @@ impl App {
             base = base.push(v(2.)).push(self.theme_sample());
         }
         if self.panel == Panel::Options && !self.prefs.enabled.contains(&true) {
-            base =
-                base.push(self.description("Чтобы вернуть панель, включите хотя бы один раздел."));
+            base = base.push(self.description(tr!(
+                "Чтобы вернуть панель, включите хотя бы один раздел.",
+                "To restore the sidebar, enable at least one section."
+            )));
         }
         if self.dropdown.is_some() {
             stack![
@@ -955,9 +1200,9 @@ impl App {
     fn theme_sample(&self) -> El {
         let palette = self.colors();
         let sample = column![
-            self.label("Аа Бб   Aa Bb   123", 20., WHITE)
+            self.label(tr!("Аа Бб   Aa Bb   123", "Aa Bb   123"), 20., WHITE)
                 .font(self.face(Weight::Semibold)),
-            self.label("Пример оформления", 13., GRAY)
+            self.label(tr!("Пример оформления", "Appearance preview"), 13., GRAY)
         ]
         .spacing(6);
         let mut tiles = row![].spacing(6);
@@ -1027,12 +1272,13 @@ mod tests {
         assert_eq!(
             groups,
             [
-                (0, "Steam"),
-                (3, "Окно и запуск игр"),
-                (6, "Боковая панель")
+                (0, "Интерфейс"),
+                (1, "Steam"),
+                (4, "Окно и запуск игр"),
+                (7, "Боковая панель")
             ]
         );
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 11);
         for (i, row) in rows.iter().enumerate() {
             let _ = app.update(Msg::Dropdown(i));
             let _ = app.update(Msg::MenuKey(Named::ArrowUp));
@@ -1104,7 +1350,7 @@ mod tests {
         let accounts = app
             .setting_rows()
             .iter()
-            .position(|row| row.name == GROUPS[2])
+            .position(|row| row.name == group_names()[2])
             .unwrap();
         for msg in [Msg::Dropdown(accounts), Msg::MenuKey(Named::Enter)] {
             let _ = app.update(msg);
