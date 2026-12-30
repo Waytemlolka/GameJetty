@@ -2,15 +2,16 @@
 
 <!-- web-only -->
 <p>
-  <a href="https://github.com/Waytemlolka/GameJetty/releases"><img src="docs/images/download-en.png" alt="Download for Windows" height="30"></a>
+  <a href="https://github.com/Waytemlolka/GameJetty/releases/latest"><img src="docs/images/download-en.png" alt="Download for Windows" height="30"></a>
   &nbsp;
-  <img src="docs/images/badges-en.png" alt="v1.0.0 · Windows x64 · MIT · Downloads 0" height="23">
+  <img src="docs/images/platform.svg" alt="v1.0.0 · Windows x64 · MIT" height="23">
+  <a href="https://github.com/Waytemlolka/GameJetty/releases"><img src="https://img.shields.io/github/downloads/Waytemlolka/GameJetty/total?label=File%20downloads&amp;labelColor=1d1d1f&amp;color=404044&amp;style=flat&amp;cacheSeconds=300" alt="File downloads" height="23"></a>
 </p>
 <!-- /web-only -->
 
 **One library for all your Steam accounts.** Find a game, see who owns it or has access through Steam Families, and pick a launch account right under the cover.
 
-[Русский](README.ru.md) · [Download v1.0.0](https://github.com/Waytemlolka/GameJetty/releases) · [User guide](docs/GUIDE.md) · [Roadmap](ROADMAP.md)
+[Русский](README.ru.md) · [Download v1.0.0](https://github.com/Waytemlolka/GameJetty/releases/tag/v1.0.0) · [User guide](docs/GUIDE.md) · [Roadmap](ROADMAP.md)
 
 To try the interface without signing in to Steam, open PowerShell in the app folder and run the demo.
 
@@ -31,7 +32,7 @@ To try the interface without signing in to Steam, open PowerShell in the app fol
 
 GameJetty runs on Windows 10 and 11 x64. Install the Steam desktop client to import licenses and launch Steam games.
 
-1. Download the [Windows installer or portable ZIP](https://github.com/Waytemlolka/GameJetty/releases). The builds are unsigned. [Compare the SHA-256 hash](docs/GUIDE.md) with `SHA256SUMS.txt`, then run `GameJetty-v1.0.0-Setup.exe` or extract `GameJetty-v1.0.0-portable.zip` into a new folder.
+1. Download the [Windows installer or portable ZIP](https://github.com/Waytemlolka/GameJetty/releases/tag/v1.0.0). The builds are unsigned. [Compare the SHA-256 hash](docs/GUIDE.md) with `SHA256SUMS.txt`, then run `GameJetty-v1.0.0-Setup.exe` or extract `GameJetty-v1.0.0-portable.zip` into a new folder.
 2. Sign in to Steam. Open **GameJetty → Accounts → Import games**. Repeat for each Steam account.
 3. In **All games**, choose the account under the cover and click **Play**.
 

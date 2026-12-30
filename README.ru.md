@@ -2,15 +2,16 @@
 
 <!-- web-only -->
 <p>
-  <a href="https://github.com/Waytemlolka/GameJetty/releases"><img src="docs/images/download-ru.png" alt="Скачать для Windows" height="30"></a>
+  <a href="https://github.com/Waytemlolka/GameJetty/releases/latest"><img src="docs/images/download-ru.png" alt="Скачать для Windows" height="30"></a>
   &nbsp;
-  <img src="docs/images/badges-ru.png" alt="v1.0.0 · Windows x64 · MIT · Загрузки 0" height="23">
+  <img src="docs/images/platform.svg" alt="v1.0.0 · Windows x64 · MIT" height="23">
+  <a href="https://github.com/Waytemlolka/GameJetty/releases"><img src="https://img.shields.io/github/downloads/Waytemlolka/GameJetty/total?label=%D0%97%D0%B0%D0%B3%D1%80%D1%83%D0%B7%D0%BA%D0%B8%20%D1%84%D0%B0%D0%B9%D0%BB%D0%BE%D0%B2&amp;labelColor=1d1d1f&amp;color=404044&amp;style=flat&amp;cacheSeconds=300" alt="Загрузки файлов" height="23"></a>
 </p>
 <!-- /web-only -->
 
 **Все аккаунты Steam в одной библиотеке.** Найдите игру один раз, посмотрите, у кого есть личная копия или семейный доступ, и выберите аккаунт прямо под обложкой.
 
-[English](README.md) · [Скачать v1.0.0](https://github.com/Waytemlolka/GameJetty/releases) · [Руководство](docs/GUIDE.ru.md) · [Планы](ROADMAP.md)
+[English](README.md) · [Скачать v1.0.0](https://github.com/Waytemlolka/GameJetty/releases/tag/v1.0.0) · [Руководство](docs/GUIDE.ru.md) · [Планы](ROADMAP.md)
 
 Чтобы посмотреть интерфейс без входа в Steam, откройте PowerShell в папке с программой и запустите деморежим.
 
@@ -31,7 +32,7 @@
 
 Для Windows 10 и 11 x64. Чтобы импортировать лицензии и запускать игры Steam, установите клиент Steam.
 
-1. Скачайте [установщик или переносную версию](https://github.com/Waytemlolka/GameJetty/releases). Сборки без цифровой подписи. [Сверьте SHA-256](docs/GUIDE.ru.md) с `SHA256SUMS.txt`, затем запустите `GameJetty-v1.0.0-Setup.exe` или распакуйте `GameJetty-v1.0.0-portable.zip` в отдельную папку.
+1. Скачайте [установщик или переносную версию](https://github.com/Waytemlolka/GameJetty/releases/tag/v1.0.0). Сборки без цифровой подписи. [Сверьте SHA-256](docs/GUIDE.ru.md) с `SHA256SUMS.txt`, затем запустите `GameJetty-v1.0.0-Setup.exe` или распакуйте `GameJetty-v1.0.0-portable.zip` в отдельную папку.
 2. Войдите в Steam. Откройте **GameJetty → Аккаунты → Загрузить игры**. Повторите импорт для каждого своего профиля.
 3. В разделе **Все игры** выберите аккаунт под обложкой и нажмите **Играть**.
 
