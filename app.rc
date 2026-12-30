@@ -11,6 +11,7 @@ BEGIN
    VALUE "FileDescription", "GameJetty"
    VALUE "FileVersion", "1.0.0.0"
    VALUE "ProductName", "GameJetty"
+   VALUE "LegalCopyright", "Copyright (c) 2026 Waytemlolka"
    VALUE "ProductVersion", "1.0.0"
    VALUE "OriginalFilename", "GameJetty.exe"
   END

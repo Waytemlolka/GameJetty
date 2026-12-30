@@ -16,6 +16,15 @@ try {
         $state=git status --porcelain --untracked-files=all
         if($LASTEXITCODE -ne 0 -or $state){throw 'Use a clean Git checkout for packaging.'}
     }
+    function Get-GJOfflineReadme([string]$Text) {
+        # Keep the docs useful without the web gallery or external image requests.
+        $Text=$Text -replace '(?ms)^<!-- web-only -->\r?\n.*?^<!-- /web-only -->\r?(\n|$)', ''
+        $Text=$Text -replace '(?m)^!\[[^\]\r\n]+\]\(docs/images/[^)]+\)\r?\n?', ''
+        if($Text -match '<!-- /?web-only -->|docs/images/'){
+            throw 'Review web-only sections in the packaged README.'
+        }
+        $Text -replace '\]\((CONTRIBUTING|PERF|CHANGELOG)\.md(?=[)#])', '](https://github.com/Waytemlolka/GameJetty/blob/main/$1.md'
+    }
     function Get-GJArchiveFiles([string]$Zip) {
         $archive=[IO.Compression.ZipFile]::OpenRead($Zip)
         try {
@@ -46,6 +55,9 @@ try {
     }
     $tracked=@(git ls-tree -r --name-only $commit)
     if($LASTEXITCODE -ne 0){throw 'Could not list source files'}
+    if($tracked -cnotcontains 'LICENSE' -or $meta.packages[0].license -cne 'MIT'){
+        throw 'Expected an MIT-licensed release with a tracked LICENSE file.'
+    }
     & ./tools/notices.ps1 -CargoAbout $about -Check
     & ./build-release.ps1 -Offline
     $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{'target'}
@@ -53,16 +65,14 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Rust sysroot unavailable'}
     $payload=@(
         (Join-Path $target 'release/GameJetty.exe')
-        'README.md','README.ru.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt'
+        'README.md','README.ru.md','LICENSE','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt'
         'assets/Geist-OFL.txt','assets/OFL.txt'
         (Join-Path $rustRoot 'share/doc/rust/COPYRIGHT-library.html')
     )
     $null=New-Item -ItemType Directory -Path $bundle
     foreach($file in $payload){
         if($file -in 'README.md','README.ru.md') {
-            # Avoid broken screenshot links and redundant demo images in the installed app.
-            $text=(Get-Content -LiteralPath $file -Raw) -replace '(?m)^!\[[^\]\r\n]+\]\(docs/images/[^)]+\)\r?\n?', ''
-            $text=$text -replace '\]\((CONTRIBUTING|PERF)\.md\)', '](https://github.com/Waytemlolka/GameJetty/blob/main/$1.md)'
+            $text=Get-GJOfflineReadme (Get-Content -LiteralPath $file -Raw)
             [IO.File]::WriteAllText((Join-Path $bundle $file),$text)
         } else {
             Copy-Item -LiteralPath $file -Destination $bundle

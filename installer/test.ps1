@@ -32,7 +32,7 @@ $other=Join-Path $app 'private.txt'
 $blocked=Join-Path $app 'README.md'
 $backup=Join-Path $testRoot 'backup.dat'
 $fake=Join-Path $testRoot 'wrong'
-$manifest='GameJetty.exe','README.md','README.ru.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt','Geist-OFL.txt','OFL.txt','COPYRIGHT-library.html'
+$manifest='GameJetty.exe','README.md','README.ru.md','LICENSE','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt','Geist-OFL.txt','OFL.txt','COPYRIGHT-library.html'
 if((Test-Path -LiteralPath $testRoot) -or (Test-Path -LiteralPath $key)){throw 'Unexpected QA collision'}
 $null=New-Item -ItemType Directory -Path $testRoot
 Set-Content -LiteralPath $marker -Value $tag
@@ -94,6 +94,7 @@ function Assert-GJInstall([string]$Source,[string]$ExpectedVersion) {
         throw 'Invalid uninstall registration'
     }
     foreach($name in $manifest){
+        if(!$record."File.$name"){throw "Missing receipt for $name"}
         if((Get-FileHash -LiteralPath (Join-Path $app $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $Source $name)).Hash){
             throw "Incorrect data for $name"
         }
@@ -174,6 +175,18 @@ try {
     Move-Item -LiteralPath $backup -Destination $blocked
     Assert-GJInstall $old $previousVersion
 
+    # Releases before MIT shipped without LICENSE. A failed upgrade must not
+    # leave the new document or its receipt in the old installation.
+    $licensePath=Join-Path $app 'LICENSE'
+    Remove-GJFixtureEntry $licensePath
+    Remove-ItemProperty -LiteralPath $key -Name 'File.LICENSE'
+    Set-Content -LiteralPath $later -Value $tag
+    Invoke-GJInstaller $after -ExpectFailure
+    if((Test-Path -LiteralPath $licensePath) -or
+       (Get-Item -LiteralPath $key).GetValueNames() -contains 'File.LICENSE'){
+        throw 'Rollback added a license to the previous version'
+    }
+    Remove-GJFixtureEntry $later
     Invoke-GJInstaller $after
     Assert-GJInstall $root $Version
     Invoke-GJInstaller $after

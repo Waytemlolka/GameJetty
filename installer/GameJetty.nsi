@@ -36,12 +36,12 @@ VIAddVersionKey /LANG=1033 "ProductName" "GameJetty"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}.0"
 VIAddVersionKey /LANG=1033 "FileDescription" "GameJetty Setup for Windows"
-VIAddVersionKey /LANG=1033 "LegalCopyright" "GameJetty"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Waytemlolka"
 VIAddVersionKey /LANG=1049 "ProductName" "GameJetty"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1049 "FileVersion" "${VERSION}.0"
 VIAddVersionKey /LANG=1049 "FileDescription" "Установка GameJetty для Windows"
-VIAddVersionKey /LANG=1049 "LegalCopyright" "GameJetty"
+VIAddVersionKey /LANG=1049 "LegalCopyright" "Copyright (c) 2026 Waytemlolka"
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
 !define MUI_ABORTWARNING
@@ -90,7 +90,7 @@ FunctionEnd
 
 ; Each target is explicitly named. The menu link is on the same volume as
 ; its own stage and rollback path, including redirected Start menus.
-!macro Each ACTION
+!macro Payload ACTION
     !insertmacro ${ACTION} 1 "$INSTDIR" "GameJetty.exe"
     !insertmacro ${ACTION} 2 "$INSTDIR" "README.md"
     !insertmacro ${ACTION} 3 "$INSTDIR" "PRIVACY.md"
@@ -99,10 +99,15 @@ FunctionEnd
     !insertmacro ${ACTION} 6 "$INSTDIR" "Geist-OFL.txt"
     !insertmacro ${ACTION} 7 "$INSTDIR" "OFL.txt"
     !insertmacro ${ACTION} 8 "$INSTDIR" "COPYRIGHT-library.html"
-    ; Keep the recorded uninstaller available if shortcut removal fails.
     !insertmacro ${ACTION} 9 "$INSTDIR" "README.ru.md"
-    !insertmacro ${ACTION} 10 "${MENU}" "GameJetty.lnk"
-    !insertmacro ${ACTION} 11 "$INSTDIR" "Uninstall.exe"
+    !insertmacro ${ACTION} 10 "$INSTDIR" "LICENSE"
+!macroend
+
+!macro Each OP
+    !insertmacro Payload ${OP}
+    ; Keep the recorded uninstaller available if shortcut removal fails.
+    !insertmacro ${OP} 11 "${MENU}" "GameJetty.lnk"
+    !insertmacro ${OP} 12 "$INSTDIR" "Uninstall.exe"
 !macroend
 
 ; A same-directory rename preserves the identity recorded by Identify.
@@ -253,15 +258,15 @@ FunctionEnd
     ${If} ${Errors}
         !insertmacro Fail "$(CloseTip)"
     ${EndIf}
+    ReadRegStr $0 HKCU "${KEY}" "File.${name}"
     ${If} $FileId != ""
-        ReadRegStr $0 HKCU "${KEY}" "File.${name}"
         ${If} $Upgrading != 1
         ${OrIf} $FileId != $0
             !insertmacro Fail "$(ForeignFile)"
         ${EndIf}
     ${EndIf}
     !if "${MODE}" == ""
-        StrCpy $PreviousId${i} $FileId
+        StrCpy $PreviousId${i} $0
         StrCpy $InspectPath "${dir}\.gj-old-${name}"
         Call Identify
         ${If} ${Errors}
@@ -313,9 +318,7 @@ FunctionEnd
 !macroend
 
 !macro Extract i dir name
-    !if ${i} <= 9
-        File "/oname=.gj-new-${name}" "${PAYLOAD}\${name}"
-    !endif
+    File "/oname=.gj-new-${name}" "${PAYLOAD}\${name}"
 !macroend
 
 !macro Prepare i dir name
@@ -356,7 +359,12 @@ FunctionEnd
 !macroend
 
 !macro Record i dir name
-    WriteRegStr HKCU "${KEY}" "File.${name}" "$PendingId${i}"
+    ${If} $PendingId${i} == ""
+        ; This file did not belong to the prior version being restored.
+        DeleteRegValue HKCU "${KEY}" "File.${name}"
+    ${Else}
+        WriteRegStr HKCU "${KEY}" "File.${name}" "$PendingId${i}"
+    ${EndIf}
 !macroend
 
 !macro RestoreReceipt i dir name
@@ -404,7 +412,7 @@ Section "GameJetty"
     StrCpy $Completed 0
     StrCpy $Registering 0
     SetOutPath "$INSTDIR"
-    !insertmacro Each Extract
+    !insertmacro Payload Extract
     WriteUninstaller "$INSTDIR\.gj-new-Uninstall.exe"
     CreateShortcut "${MENU}\.gj-new-GameJetty.lnk" "$INSTDIR\GameJetty.exe" "" "$INSTDIR\GameJetty.exe" 0 SW_SHOWNORMAL "" "GameJetty"
     IfErrors rollback
