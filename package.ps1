@@ -59,8 +59,20 @@ try {
         throw 'Expected an MIT-licensed release with a tracked LICENSE file.'
     }
     & ./tools/notices.ps1 -CargoAbout $about -Check
-    & ./build-release.ps1 -Offline
+    # A copied source tree may keep older modification times than the previous EXE.
+    $priorRevision=$env:GAMEJETTY_PACKAGE_REVISION
+    try {
+        $env:GAMEJETTY_PACKAGE_REVISION=$commit
+        & ./build-release.ps1 -Offline
+    } finally {
+        $env:GAMEJETTY_PACKAGE_REVISION=$priorRevision
+    }
     $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{'target'}
+    $binary=(Get-Item -LiteralPath (Join-Path $target 'release/GameJetty.exe')).VersionInfo
+    $copyright=Get-Content -LiteralPath LICENSE | Where-Object { $_ -match '^Copyright ' }
+    if(!$copyright -or $binary.LegalCopyright -cne $copyright -or $binary.ProductVersion -cne $version){
+        throw 'The EXE does not match the license or package version. Check the build directory.'
+    }
     $rustRoot=rustc --print sysroot
     if($LASTEXITCODE -ne 0){throw 'Rust sysroot unavailable'}
     $payload=@(

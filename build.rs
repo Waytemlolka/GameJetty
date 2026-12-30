@@ -1,6 +1,8 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    // Packaged source can carry older file timestamps than the previous build.
+    println!("cargo:rerun-if-env-changed=GAMEJETTY_PACKAGE_REVISION");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     if env::var("TARGET").unwrap() == "x86_64-pc-windows-gnu" {
