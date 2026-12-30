@@ -10,7 +10,7 @@ $ErrorActionPreference='Stop'
 $root=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 $compiler=(Get-Command $Makensis -CommandType Application | Select-Object -First 1).Source
 $about=(Get-Command $CargoAbout -CommandType Application | Select-Object -First 1).Source
-Push-Location $PSScriptRoot
+Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     function Assert-GJClean {
         $state=git status --porcelain --untracked-files=all
@@ -23,7 +23,7 @@ try {
         if($Text -match '<!-- /?web-only -->|docs/images/'){
             throw 'Review web-only sections in the packaged README.'
         }
-        $Text -replace '\]\((CONTRIBUTING|PERF|CHANGELOG)\.md(?=[)#])', '](https://github.com/Waytemlolka/GameJetty/blob/main/$1.md'
+        $Text -replace '\]\((CONTRIBUTING|PERF|CHANGELOG|ROADMAP|docs/GUIDE(?:\.ru)?)\.md(?=[)#])', '](https://github.com/Waytemlolka/GameJetty/blob/main/$1.md'
     }
     function Get-GJArchiveFiles([string]$Zip) {
         $archive=[IO.Compression.ZipFile]::OpenRead($Zip)
@@ -63,7 +63,7 @@ try {
     $priorRevision=$env:GAMEJETTY_PACKAGE_REVISION
     try {
         $env:GAMEJETTY_PACKAGE_REVISION=$commit
-        & ./build-release.ps1 -Offline
+        & ./scripts/build-release.ps1 -Offline
     } finally {
         $env:GAMEJETTY_PACKAGE_REVISION=$priorRevision
     }
@@ -92,14 +92,14 @@ try {
     }
     $exe=Join-Path $bundle 'GameJetty.exe'
     & ./installer/build.ps1 -InputDir $bundle -OutputFile $setup -Makensis $compiler -Version $version
-    & ./check-binary.ps1 -File $setup
+    & ./scripts/check-binary.ps1 -File $setup
     $files=@($payload|ForEach-Object {Join-Path $bundle (Split-Path -Leaf $_)})
     Compress-Archive -LiteralPath $files -DestinationPath $portable
     $expected=foreach($path in $files){
         [pscustomobject]@{Name=(Split-Path -Leaf $path);Hash=(Get-FileHash -LiteralPath $path).Hash}
     }
     if(Compare-Object $expected @(Get-GJArchiveFiles $portable) -Property Name,Hash){throw 'Portable content mismatch'}
-    git archive --format=zip --prefix=GameJetty/ -o $source $commit
+    git -c core.autocrlf=false archive --format=zip --prefix=GameJetty/ -o $source $commit
     if($LASTEXITCODE -ne 0){throw 'git archive failed'}
     $names=@($tracked|ForEach-Object {"GameJetty/$_"})
     if(Compare-Object $names @((Get-GJArchiveFiles $source).Name)){throw 'Source archive mismatch'}

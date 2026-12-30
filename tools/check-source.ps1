@@ -7,6 +7,10 @@ Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $paths = @(git -c core.quotepath=false ls-files --cached --others --exclude-standard)
     if ($LASTEXITCODE -or !$paths.Count) { throw 'Expected a Git checkout.' }
+    $rootDocs = @('CONTRIBUTING.md','PERF.md','PRIVACY.md','README.md','README.ru.md','ROADMAP.md','SECURITY.md')
+    if ($paths -cmatch '^[^/]+\.[mM][dD]$' | Where-Object { $_ -cnotin $rootDocs }) {
+        throw 'Review unlisted documentation in the project root before packaging.'
+    }
     $blocked = '\.(json|gjbackup|gjart|vdf|acf|csv|log|dmp|exe|dll|zip|pem|key|pdb|tmp|sqlite|db|bmp|webp|gif|jpe?g)$'
     $photos = @($paths -cmatch '^assets/demo/[a-zA-Z0-9_-]+\.jpg$')
     $private = @($paths -match $blocked | Where-Object { $_ -cnotin $photos -and $_ -cne 'docs/images/accounts.gif' })

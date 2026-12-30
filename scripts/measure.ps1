@@ -1,7 +1,7 @@
 # No arguments uses the installed library. Generated libraries never connect to Steam.
 # The 'game' stage injects the same park reason used on successful launch.
 param(
-    [string]$File="target/release/GameJetty.exe",[string]$Csv="memory.csv",
+    [string]$File=(Join-Path (Split-Path -Parent $PSScriptRoot) "target/release/GameJetty.exe"),[string]$Csv="memory.csv",
     [ValidateSet(0,300,1000)][int]$Games=0,[switch]$WindowOnly,
     [ValidateRange(1,600)][int]$Warmup=30,[ValidateRange(2,600)][int]$Samples=60,
     [ValidateRange(250,30000)][int]$SettleMs=6000,[switch]$CheckTray,

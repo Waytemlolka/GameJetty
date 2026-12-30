@@ -1,5 +1,5 @@
 # Windows x64 at 100% scaling. Run locally with the demo in front and the mouse idle.
-param([string]$File="target/release/GameJetty.exe",[ValidateRange(1,100)][int]$Runs=3,[ValidateRange(0,10000)][int]$MinFrames=0,[switch]$LocalLibrary,[ValidateSet(0,300,1000)][int]$Games=0)
+param([string]$File=(Join-Path (Split-Path -Parent $PSScriptRoot) "target/release/GameJetty.exe"),[ValidateRange(1,100)][int]$Runs=3,[ValidateRange(0,10000)][int]$MinFrames=0,[switch]$LocalLibrary,[ValidateSet(0,300,1000)][int]$Games=0)
 $ErrorActionPreference="Stop"
 Add-Type @"
 using System;

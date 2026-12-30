@@ -1,7 +1,8 @@
 # Windows distribution build. Preserve caller flags and avoid embedding build-machine paths.
 param([switch]$Offline)
 $ErrorActionPreference = 'Stop'
-Push-Location $PSScriptRoot
+$projectRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $projectRoot
 $prior = $env:CARGO_ENCODED_RUSTFLAGS
 $priorBuildDir = $env:CARGO_BUILD_BUILD_DIR
 try {
@@ -13,7 +14,7 @@ try {
     foreach ($pair in @(
         @{path=$env:USERPROFILE; alias='/home'},
         @{path=$cargoHome; alias='/cargo'},
-        @{path=$PSScriptRoot; alias='/gamejetty'},
+        @{path=$projectRoot; alias='/gamejetty'},
         @{path=$env:CARGO_TARGET_DIR; alias='/target'}
     )) {
         if (!$pair.path) { continue }
@@ -28,7 +29,7 @@ try {
     & cargo @build
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
-    & ./check-binary.ps1 -File (Join-Path $target 'release/GameJetty.exe')
+    & ./scripts/check-binary.ps1 -File (Join-Path $target 'release/GameJetty.exe')
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $prior
     $env:CARGO_BUILD_BUILD_DIR = $priorBuildDir
