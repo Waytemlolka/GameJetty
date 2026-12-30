@@ -173,19 +173,73 @@ impl App {
                 self.add_library_commands(&mut entries);
                 entries
             }
-            _ => vec![
-                C::new(
-                    crate::tr!("Знакомство с GameJetty", "GameJetty tour"),
-                    "home",
-                    Msg::Show(Panel::Welcome(crate::Step::Welcome)),
-                ),
-                C::new(
-                    crate::tr!("Горячие клавиши", "Keyboard shortcuts"),
-                    "keys",
-                    Msg::Show(Panel::Keys),
-                ),
-                about(),
-            ],
+            _ => {
+                use crate::updates::GitHubPage;
+                let mut entries = vec![
+                    C::new(
+                        crate::tr!("Знакомство с GameJetty", "GameJetty tour"),
+                        "home",
+                        Msg::Show(Panel::Welcome(crate::Step::Welcome)),
+                    ),
+                    C::new(
+                        crate::tr!("Горячие клавиши", "Keyboard shortcuts"),
+                        "keys",
+                        Msg::Show(Panel::Keys),
+                    ),
+                ];
+                if self.can_check_updates() && crate::updates::configured() {
+                    entries.extend([
+                        C::new(
+                            crate::tr!("Сообщить об ошибке", "Report a bug"),
+                            "issue",
+                            Msg::GitHub(GitHubPage::Bug),
+                        )
+                        .group("GitHub"),
+                        C::new(
+                            crate::tr!("Предложить функцию", "Suggest a feature"),
+                            "idea",
+                            Msg::GitHub(GitHubPage::Feature),
+                        ),
+                        C::new(
+                            crate::tr!("Страница проекта", "Project page"),
+                            "code",
+                            Msg::GitHub(GitHubPage::Project),
+                        ),
+                        C::new(
+                            crate::tr!("История обновлений", "Release history"),
+                            "clock",
+                            Msg::GitHub(GitHubPage::Releases),
+                        ),
+                    ]);
+                } else {
+                    let why = if self.local_only() || self.local.is_none() {
+                        crate::tr!(
+                            "В этом режиме ссылки на GitHub отключены. Обратная связь и история обновлений доступны в обычном режиме с разрешённым управлением Steam.",
+                            "GitHub links are disabled in this mode. For feedback and release history, open GameJetty in normal mode with Steam controls enabled."
+                        )
+                    } else if self.save_error || self.file.is_none() {
+                        crate::tr!(
+                            "Проверьте доступ к настройкам и перезапустите GameJetty.",
+                            "Check access to preferences and restart GameJetty."
+                        )
+                    } else {
+                        crate::tr!(
+                            "В этой сборке адрес репозитория GitHub не задан.",
+                            "This build has no GitHub repository configured."
+                        )
+                    };
+                    entries.push(
+                        C::new(
+                            crate::tr!("GitHub недоступен", "GitHub unavailable"),
+                            "code",
+                            Msg::Show(Panel::Info(why)),
+                        )
+                        .group(""),
+                    );
+                }
+                entries.push(about().group(""));
+                entries
+            }
         }
     }
 
@@ -299,6 +353,8 @@ impl App {
             };
             let end = if item.checked {
                 icon("check", 15., WHITE)
+            } else if matches!(item.action, Msg::GitHub(_)) {
+                icon("outbound", 13., GRAY)
             } else {
                 self.label(item.shortcut, 12., 167).into()
             };
@@ -337,6 +393,79 @@ impl App {
 mod tests {
     use super::*;
     use iced::keyboard::key::Named;
+
+    #[test]
+    fn help_groups_feedback_and_project_links_in_both_languages() {
+        let app = App {
+            local: Some(crate::Local::default()),
+            file: Some("unused".into()),
+            ..App::default()
+        };
+        if !crate::updates::configured() {
+            assert_eq!(app.commands(3).len(), 4);
+            return;
+        }
+        for lang in [crate::Language::Russian, crate::Language::English] {
+            crate::i18n::select(lang);
+            let items = app.commands(3);
+            assert_eq!(items.len(), 7);
+            assert_eq!(items[2].group, Some("GitHub"));
+            assert_eq!(
+                items[2].title,
+                crate::tr!("Сообщить об ошибке", "Report a bug")
+            );
+            assert_eq!(
+                items[3].title,
+                crate::tr!("Предложить функцию", "Suggest a feature")
+            );
+            use crate::updates::GitHubPage::*;
+            for (entry, expected) in items[2..6].iter().zip([Bug, Feature, Project, Releases]) {
+                assert!(matches!(entry.action, Msg::GitHub(page) if page == expected));
+                assert!(!crate::icons::path(entry.symbol).is_empty());
+            }
+            assert!(matches!(items[6].action, Msg::Show(Panel::About)));
+        }
+    }
+
+    #[test]
+    fn offline_help_explains_blocked_links_and_keeps_the_search() {
+        let mut app = App::default();
+        for mode in ["demo", "local", "inspect", "write failure"] {
+            if mode != "demo" {
+                app.local = Some(crate::Local::default());
+                app.file = Some("unused".into());
+            }
+            app.prefs.local_only = mode == "local";
+            app.save_error = mode == "write failure";
+            if mode == "inspect" {
+                app.inspect();
+            }
+            let items = app.commands(3);
+            assert!(
+                items
+                    .iter()
+                    .all(|item| !matches!(item.action, Msg::GitHub(_)))
+            );
+            for msg in [
+                Msg::Search("demo".into()),
+                Msg::Menu(3),
+                Msg::MenuKey(Named::ArrowDown),
+                Msg::MenuKey(Named::ArrowDown),
+                Msg::MenuKey(Named::ArrowDown),
+                Msg::MenuKey(Named::Enter),
+            ] {
+                let _ = app.update(msg);
+            }
+            assert!(matches!(app.panel, Panel::Info(_)));
+            assert!(app.menu.is_none());
+            assert_eq!(app.query, "demo");
+            let _ = app.update(Msg::Escape);
+            let _ = app.update(Msg::Menu(3));
+            let _ = app.update(Msg::GitHub(crate::updates::GitHubPage::Bug));
+            assert!(app.menu.is_none());
+            assert_eq!(app.panel, Panel::Closed);
+        }
+    }
 
     #[test]
     fn logo_menu_keyboard_opens_accounts_and_preserves_search() {

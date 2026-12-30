@@ -293,6 +293,7 @@ enum Msg {
     AutoUpdates(bool),
     Checked(Result<Option<String>, updates::Error>),
     ReleasePage,
+    GitHub(updates::GitHubPage),
     DismissUpdate,
     DismissChanges,
     External(external::Act),
@@ -1066,7 +1067,9 @@ impl App {
                             self.cursor = Some(self.cursor.map_or(0, |i| (i + 1) % n))
                         }
                         Named::Enter => {
-                            return self.update(items[self.cursor.unwrap_or(0)].action.clone());
+                            if let Some(item) = items.get(self.cursor.unwrap_or(0)) {
+                                return self.update(item.action.clone());
+                            }
                         }
                         _ => (),
                     }
@@ -1094,9 +1097,22 @@ impl App {
             Msg::ReleasePage => {
                 if self.can_check_updates() && self.releases.version().is_some() {
                     self.releases.show_notice = false;
-                    if let Err(e) = updates::open_releases() {
+                    if let Err(e) = updates::GitHubPage::Releases.open() {
                         self.releases.status = releases::Status::Failed(e);
                     }
+                }
+            }
+            Msg::GitHub(page) => {
+                if self.menu != Some(3) || self.panel != Panel::Closed {
+                    return Task::none();
+                }
+                self.menu = None;
+                self.cursor = None;
+                if self.can_check_updates() && page.open().is_err() {
+                    return self.update(Msg::Show(Panel::Info(tr!(
+                        "Не удалось открыть GitHub. Проверьте браузер по умолчанию.",
+                        "Could not open GitHub. Check your default browser."
+                    ))));
                 }
             }
             Msg::Appearance(theme) => self.prefs.appearance = theme,

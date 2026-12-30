@@ -103,9 +103,30 @@ fn version(tag: &str) -> Result<[u32; 3], Error> {
     Ok(numbers)
 }
 
-pub(crate) fn open_releases() -> Result<(), Error> {
-    let repo = repository(channel())?;
-    open_page(&format!("https://github.com/{repo}/releases"))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitHubPage {
+    Bug,
+    Feature,
+    Project,
+    Releases,
+}
+
+impl GitHubPage {
+    // No diagnostics, paths, account identifiers or user text in browser URLs.
+    fn url(self, repo: Option<&str>) -> Result<String, Error> {
+        let repo = repository(repo)?;
+        let path = match self {
+            Self::Bug => "/issues/new?template=bug.md",
+            Self::Feature => "/issues/new?template=feature.md",
+            Self::Project => "",
+            Self::Releases => "/releases",
+        };
+        Ok(format!("https://github.com/{repo}{path}"))
+    }
+
+    pub(crate) fn open(self) -> Result<(), Error> {
+        open_page(&self.url(channel())?)
+    }
 }
 pub(crate) fn store(app: u32) -> Result<(), Error> {
     open_page(&format!("https://store.steampowered.com/app/{app}/"))
@@ -261,6 +282,30 @@ pub(crate) fn check_fixture(json: &[u8]) -> Result<Option<String>, Error> {
 mod tests {
     use super::*;
     const SAMPLE: Option<&str> = Some("example/GameJetty");
+
+    #[test]
+    fn github_pages_use_fixed_paths_and_the_configured_repository() {
+        for (page, target) in [
+            (GitHubPage::Bug, "/issues/new?template=bug.md"),
+            (GitHubPage::Feature, "/issues/new?template=feature.md"),
+            (GitHubPage::Project, ""),
+            (GitHubPage::Releases, "/releases"),
+        ] {
+            assert_eq!(
+                page.url(SAMPLE),
+                Ok(format!("https://github.com/example/GameJetty{target}"))
+            );
+            assert_eq!(page.url(None), Err(Error::Unconfigured));
+            assert_eq!(page.url(Some("a/b?c")), Err(Error::Unconfigured));
+            if let Some(template) = target.strip_prefix("/issues/new?template=") {
+                assert!(
+                    std::path::Path::new(".github/ISSUE_TEMPLATE")
+                        .join(template)
+                        .is_file()
+                );
+            }
+        }
+    }
 
     #[test]
     fn release_channel_uses_package_owner_and_respects_explicit_opt_out() {

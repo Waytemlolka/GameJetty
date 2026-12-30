@@ -1,6 +1,6 @@
 # Privacy · Приватность в GameJetty
 
-GameJetty stores the library and preferences in your Windows profile. Authentication takes place in Steam. License import can append to Steam's own log. Switching accounts can restart Steam and change the remembered user. Local mode disables Steam commands and update checks. Optional GitHub checks send ordinary connection details with no library contents. Manually opening a Steam store page in your browser discloses the requested AppID to the store. A local game you start may connect to its own services. Privacy mode masks account details within GameJetty but leaves titles and collection names visible.
+GameJetty stores the library and preferences in your Windows profile. Authentication takes place in Steam. License import can append to Steam's own log. Switching accounts can restart Steam and change the remembered user. Local mode disables Steam commands and update checks. Optional GitHub checks send ordinary connection details with no library contents. The Help menu can open fixed links in your browser. GitHub receives ordinary browser request data and can recognize your GitHub session. GameJetty adds no account details, library data or logs to forms. You decide whether to submit them. Manually opening a Steam store page in your browser discloses the requested AppID to the store. A local game you start may connect to its own services. Privacy mode masks account details within GameJetty but leaves titles and collection names visible.
 
 ## Данные пользователя
 
@@ -59,3 +59,7 @@ GameJetty работает в профиле Windows и использует у�
 3. «Данные → Очистить…» после подтверждения удаляет известные файлы данных, включая пользовательские обложки и ярлыки, и закрывает GameJetty. При следующем открытии установленные игры и профили будут найдены заново.
 
 Очистка не затрагивает сами игры, журналы Steam, буфер обмена, резервные копии, оригиналы картинок, автозапуск или файлы Windows. Повреждённые или неизвестные документы могут помешать очистке. При ошибке закройте другие копии программы и проверьте только перечисленные выше файлы в папке данных. При повреждении settings.json автоматическое открытие библиотеки ограничено до восстановления настроек. Сохраните нужные копии перед ручной заменой файлов.
+
+## Ссылки в меню «Справка»
+
+Страница проекта, история обновлений и формы обратной связи открываются в браузере только по вашему нажатию. GitHub получает обычные данные браузера и может распознать активную сессию GitHub. GameJetty открывает фиксированный адрес без журналов, сведений об аккаунтах и данных библиотеки. В формы обратной связи передаётся только имя шаблона. Вы сами заполняете и отправляете форму. В деморежиме, при запуске с `--inspect-library` и в режиме «Только локально» эти ссылки отключены.
