@@ -5,23 +5,32 @@ mod updates;
 use i18n::Language;
 mod activity;
 mod art;
+mod backup;
 mod catalog;
+mod changes;
+mod decoration;
 mod desktop;
 mod downloads;
+mod external;
 mod frame;
 mod icons;
 mod launch;
 mod notification;
+mod picker;
 mod selection;
 mod transfers;
+mod tray_menu;
 use keyboard::key::Named;
-use settings::{Appearance, CoverSize, Density, Typeface};
+mod home;
+use settings::{Appearance, CoverSize, Density, Home, Typeface};
 mod library;
 mod licenses;
 mod motion;
 mod organization;
 mod privacy;
 mod settings;
+mod shortcuts;
+mod startup;
 mod steam;
 mod storage;
 mod ui;
@@ -139,10 +148,17 @@ fn main() -> iced::Result {
                     _ => None,
                 }),
                 keyboard::listen().filter_map(|event| {
-                    if let keyboard::Event::KeyPressed { key, modifiers, .. } = event {
+                    if let keyboard::Event::KeyPressed {
+                        key,
+                        modifiers,
+                        physical_key,
+                        repeat,
+                        ..
+                    } = event
+                    {
                         match key.as_ref() {
                             keyboard::Key::Named(Named::F10) => Some(Msg::ToggleMenu),
-                            keyboard::Key::Named(Named::F5) => Some(Msg::ShortcutRefresh),
+
                             keyboard::Key::Named(
                                 key @ (Named::ArrowLeft
                                 | Named::ArrowRight
@@ -151,10 +167,26 @@ fn main() -> iced::Result {
                                 | Named::Enter),
                             ) => Some(Msg::MenuKey(key)),
                             keyboard::Key::Named(Named::Escape) => Some(Msg::Escape),
-                            keyboard::Key::Character("k" | "K" | "л" | "Л")
-                                if modifiers.control() =>
-                            {
-                                Some(Msg::Focus)
+                            _ if !repeat => {
+                                let keyboard::key::Physical::Code(code) = physical_key else {
+                                    return None;
+                                };
+                                if matches!(
+                                    code,
+                                    keyboard::key::Code::ControlLeft
+                                        | keyboard::key::Code::ControlRight
+                                        | keyboard::key::Code::ShiftLeft
+                                        | keyboard::key::Code::ShiftRight
+                                        | keyboard::key::Code::AltLeft
+                                        | keyboard::key::Code::AltRight
+                                ) {
+                                    return None;
+                                }
+                                if let Some(key) = shortcuts::chord(code, modifiers) {
+                                    Some(Msg::Shortcut(key))
+                                } else {
+                                    Some(Msg::BadKey)
+                                }
                             }
                             _ => None,
                         }
@@ -177,12 +209,18 @@ enum Panel {
     Privacy,
     Erase(storage::Scope),
     Archive(u64, usize),
+    Changes(usize),
+    LocalEditor(Option<u32>),
+    RunLocal(u32),
+    RemoveLocal(u32),
+    MoveGame(u32),
     Library,
     Rename(u64),
     Filters,
     Order,
     Pick(usize),
     Details(usize),
+    Artwork(usize),
     Groups(usize),
     New(Option<usize>),
     EditCollection(usize),
@@ -192,6 +230,9 @@ enum Panel {
     About,
     Keys,
     Navigation,
+    Context(usize, iced::Point),
+    Info(&'static str),
+    SteamOptions,
     Steam,
 }
 impl Panel {
@@ -199,13 +240,16 @@ impl Panel {
         matches!(
             self,
             Self::Options
+                | Self::Keys
                 | Self::Appearance
                 | Self::Library
                 | Self::Steam
+                | Self::SteamOptions
                 | Self::About
                 | Self::Privacy
                 | Self::Erase(_)
                 | Self::Archive(..)
+                | Self::Changes(_)
         )
     }
 }
@@ -214,6 +258,32 @@ enum Step {
     Welcome,
     Profiles,
     Library,
+    Actions,
+    Organize,
+    Custom,
+    Tray,
+    Privacy,
+}
+impl Step {
+    const ALL: [Self; 8] = [
+        Self::Welcome,
+        Self::Profiles,
+        Self::Library,
+        Self::Actions,
+        Self::Organize,
+        Self::Custom,
+        Self::Tray,
+        Self::Privacy,
+    ];
+    const fn index(self) -> usize {
+        self as usize
+    }
+    fn previous(self) -> Option<Self> {
+        Self::ALL.get(self.index().checked_sub(1)?).copied()
+    }
+    fn next(self) -> Option<Self> {
+        Self::ALL.get(self.index() + 1).copied()
+    }
 }
 
 #[derive(Clone)]
@@ -224,8 +294,22 @@ enum Msg {
     Checked(Result<Option<String>, updates::Error>),
     ReleasePage,
     DismissUpdate,
+    DismissChanges,
+    External(external::Act),
     Erase(storage::Scope),
     LocalOnly(bool),
+    Backup(backup::Direction),
+    BackupFile(backup::Direction, Option<std::path::PathBuf>),
+    BackupResult(backup::Direction, backup::ResultData),
+    CancelBackup,
+    MergeBackup,
+    EditImage(decoration::Slot, bool),
+    ImageChosen(u32, decoration::Slot, Option<std::path::PathBuf>),
+    ImageSaved(
+        u32,
+        decoration::Slot,
+        Result<Option<std::path::PathBuf>, ()>,
+    ),
     RequestArt(art::Key),
     ReceivedArt(art::Key, Option<iced::widget::image::Handle>),
     Opened(window::Id, Size, Option<iced::Point>),
@@ -247,12 +331,31 @@ enum Msg {
     ToggleMenu,
     Dismiss,
     ShortcutRefresh,
+    ResetKeys,
+    BadKey,
+    Capture(shortcuts::Action),
+    ClearKey(shortcuts::Action),
+    Shortcut(String),
+    StreamPrivacy(bool),
     CoverSize(CoverSize),
+    ShowScale(bool),
+    Scale(u8),
+    ScaleEnd,
     Appearance(Appearance),
     Typeface(Typeface),
     Density(Density),
     Sidebar(bool),
+    SidebarItem(usize),
+    ContextMenus(bool),
+    AccountMode(settings::AccountMode),
+    Avatars(bool),
+    Animation(settings::Animation),
+    Context(usize),
+    Folder(usize),
+    Store(usize),
     SteamTray(bool),
+    TrayRule(settings::HideSteam),
+    Startup(startup::Mode),
     QuickStorage(bool),
 
     Refresh,
@@ -260,6 +363,7 @@ enum Msg {
     Imported(u64, Result<usize, licenses::ImportError>),
     Scanned(Arc<steam::Snapshot>),
     CopyFriendCode(u64),
+    SwitchAccount(u64),
     Hide(u64),
     SaveAlias(u64),
     Recheck,
@@ -275,15 +379,19 @@ enum Msg {
     Toggle(usize),
     Fold(usize),
     Filter(Filter),
+    Refine(Filter),
+    Home(Home),
     Order(Sort),
     Choose(usize, u64),
     Play(u32, u64),
     Install(u32, u64),
     Uninstall(u32),
     DismissStarted(Arc<std::sync::atomic::AtomicU8>),
+    GameEnded(downloads::ExitWatch, bool),
     Transfers(Arc<transfers::Monitor>, Option<(u32, u64)>),
     ForgetWaiting(u32),
     OpenDownloads,
+    SteamOpened(Result<(), &'static str>),
     OpenedDownloads(Result<(), &'static str>),
     ConfirmPlay,
     LaunchPhase(launch::Phase, Arc<std::sync::atomic::AtomicU8>),
@@ -302,12 +410,17 @@ impl Msg {
     fn game_index(&self) -> Option<usize> {
         match *self {
             Self::Select(i)
+            | Self::Context(i)
+            | Self::Folder(i)
+            | Self::Store(i)
             | Self::Owner(i, _)
             | Self::Choose(i, _)
             | Self::Create(Some(i))
             | Self::Show(
                 Panel::Details(i)
+                | Panel::Artwork(i)
                 | Panel::Groups(i)
+                | Panel::Context(i, _)
                 | Panel::Pick(i)
                 | Panel::New(Some(i))
                 | Panel::Demo(i),
@@ -374,6 +487,8 @@ impl Local {
 struct App {
     releases: releases::Releases,
     art: art::Cache,
+    changing_art: Option<(u32, decoration::Slot)>,
+    art_failed: Option<u32>,
     motion: motion::Feed,
     desktop: desktop::Desktop,
     window: Option<window::Id>,
@@ -386,11 +501,15 @@ struct App {
     db: Library,
     local: Option<Local>,
     panel: Panel,
+    capture: Option<shortcuts::Action>,
+    key_error: Option<shortcuts::Failure>,
     query: String,
     draft: String,
     selected: usize,
     copied_friend: Option<u64>,
     launch: Option<launch::Launch>,
+    home_pending: bool,
+    one_choice: Option<(u32, u64)>,
     quit_after_switch: bool,
     library_revision: u64,
     downloads: downloads::Downloads,
@@ -399,6 +518,9 @@ struct App {
     save_error: bool,
     library_file: Option<std::path::PathBuf>,
     library_error: bool,
+    backup: backup::Status,
+    changes: changes::Changes,
+    editor: external::Editor,
     privacy_note: Option<&'static str>,
 }
 impl Default for App {
@@ -438,7 +560,17 @@ impl App {
         app.open_guide_if_needed(guide);
         let task = app.update(Msg::Refresh);
         let release = app.check_updates(true);
-        (app, Task::batch([task, release]))
+        let entry = startup::Mode::from_args();
+        app.desktop.at_login = entry != startup::Mode::Off;
+        app.desktop.start_in_tray = entry == startup::Mode::Tray;
+        if !app.local.as_ref().is_some_and(|l| l.inspect) {
+            match startup::read() {
+                Ok(mode) => app.desktop.startup = mode,
+                Err(_) => app.desktop.startup_error = true,
+            }
+        }
+        let hide = app.hide_at_startup();
+        (app, Task::batch([task, release, hide]))
     }
     fn open_guide_if_needed(&mut self, requested: bool) {
         if requested || (self.file.is_some() && !self.prefs.welcome_done) {
@@ -448,16 +580,9 @@ impl App {
 
     fn local_at(file: Option<std::path::PathBuf>) -> Self {
         let mut app = Self::with_library(Library::empty());
+        app.home_pending = true;
         app.local = Some(Local::default());
-        if let Some(library) = file.as_ref().map(|p| p.with_file_name("library.json"))
-            && let Ok(org) = organization::Organization::load(&library)
-        {
-            app.db.org = org;
-            app.library_file = Some(library);
-        } else {
-            // Keep a corrupted or newer library intact. Changes are session-only.
-            app.library_error = true;
-        }
+        // Load visibility rules before touching any saved titles or shortcuts.
         if let Some(path) = file
             && let Ok(prefs) = settings::Settings::load(&path)
         {
@@ -466,12 +591,21 @@ impl App {
             } else {
                 Sort::Recent
             };
+            let library = path.with_file_name("library.json");
+            if let Ok(org) = organization::Organization::load(&library) {
+                app.db.org = org;
+                app.library_file = Some(library);
+            } else {
+                // Keep a corrupted or newer library intact. Changes are session-only.
+                app.library_error = true;
+            }
             app.prefs = prefs;
             app.file = Some(path);
         } else {
             // Visibility settings are unavailable. Don't reveal hidden libraries or control Steam.
             app.prefs.local_only = true;
-            app.save_error = true
+            app.save_error = true;
+            app.prefs.language = Language::system();
         }
         app
     }
@@ -482,6 +616,8 @@ impl App {
             desktop: desktop::Desktop::default(),
             window: None,
             art: art::Cache::default(),
+            changing_art: None,
+            art_failed: None,
             maximized: false,
             menu: None,
             dropdown: None,
@@ -489,11 +625,15 @@ impl App {
             size: INITIAL_SIZE,
             db,
             panel: Panel::Closed,
+            capture: None,
+            key_error: None,
             query: String::new(),
             draft: String::new(),
             selected: 0,
             copied_friend: None,
             launch: None,
+            home_pending: false,
+            one_choice: None,
             quit_after_switch: false,
             library_revision: 0,
             downloads: downloads::Downloads::default(),
@@ -502,6 +642,9 @@ impl App {
             save_error: false,
             library_file: None,
             library_error: false,
+            backup: Default::default(),
+            changes: Default::default(),
+            editor: Default::default(),
             privacy_note: None,
             local: None,
         }
@@ -523,6 +666,11 @@ impl App {
         iced::exit()
     }
 
+    fn save_preferences(&mut self) {
+        if let Some(file) = &self.file {
+            self.save_error = self.prefs.save(file).is_err();
+        }
+    }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         if let Msg::LibraryAction(revision, action) = msg {
             return if revision == self.library_revision {
@@ -536,22 +684,78 @@ impl App {
         {
             return Task::none();
         }
+        if matches!(self.backup, backup::Status::Preview(_))
+            && matches!(msg, Msg::Show(_) | Msg::Escape | Msg::Park(_))
+        {
+            self.backup = backup::Status::Idle;
+            if matches!(msg, Msg::Escape) && self.panel == Panel::Privacy {
+                return Task::none();
+            }
+        }
+        if self.capture.is_some() && self.panel == Panel::Keys {
+            match msg {
+                Msg::Escape => {
+                    self.capture = None;
+                    self.key_error = None;
+                    return Task::none();
+                }
+                Msg::BadKey | Msg::MenuKey(_) | Msg::ToggleMenu => {
+                    self.key_error = Some(shortcuts::Failure::Reserved);
+                    return Task::none();
+                }
+                _ => (),
+            }
+        }
+        if matches!(
+            msg,
+            Msg::Show(_) | Msg::Dismiss | Msg::Park(_) | Msg::Escape
+        ) {
+            self.capture = None;
+            self.key_error = None;
+        }
+        if matches!(msg, Msg::BadKey) {
+            return Task::none();
+        }
+        if matches!(self.panel, Panel::LocalEditor(_)) && matches!(msg, Msg::Show(_) | Msg::Escape)
+        {
+            self.editor = Default::default();
+            self.draft.clear();
+        }
         if self.local_only()
             && matches!(
                 msg,
                 Msg::Import(_)
+                    | Msg::SwitchAccount(_)
                     | Msg::OpenDownloads
                     | Msg::Play(..)
                     | Msg::Install(..)
                     | Msg::Uninstall(_)
             )
         {
-            return self.update(Msg::Show(Panel::Privacy));
+            return self.update(Msg::Show(self.steam_controls_page()));
         }
         // Background notifications must never close menus or interrupt a dialog.
         match &msg {
             Msg::Checked(result) => {
                 self.receive_update(result.clone());
+                return Task::none();
+            }
+            Msg::BackupFile(how, path) => return self.run_backup(*how, path.clone()),
+            Msg::BackupResult(how, result) => {
+                self.backup_result(*how, result.clone());
+                return Task::none();
+            }
+            Msg::ImageChosen(id, slot, chosen) => {
+                if let Some(path) = chosen {
+                    return self.write_art(*id, *slot, Some(path.clone()));
+                }
+                if self.changing_art == Some((*id, *slot)) {
+                    self.changing_art = None;
+                }
+                return Task::none();
+            }
+            Msg::ImageSaved(id, slot, result) => {
+                self.finish_art(*id, *slot, result.clone());
                 return Task::none();
             }
             Msg::RequestArt(path) => {
@@ -575,6 +779,7 @@ impl App {
                 self.motion.anchor = *y;
                 return Task::none();
             }
+            Msg::GameEnded(watch, hide) => return self.exit_observed(*watch, *hide),
             Msg::Transfers(m, launch) => return self.update_downloads(m, *launch),
             Msg::OpenedDownloads(result) => {
                 self.downloads.error = result.err();
@@ -623,6 +828,20 @@ impl App {
         {
             return Task::none();
         }
+        if matches!(self.panel, Panel::Context(..))
+            && matches!(
+                msg,
+                Msg::Dismiss
+                    | Msg::Resize(_)
+                    | Msg::Star(_)
+                    | Msg::Park(_)
+                    | Msg::Select(_)
+                    | Msg::Menu(_)
+                    | Msg::ContextMenus(false)
+            )
+        {
+            self.panel = Panel::Closed;
+        }
         if let Some(index) = self.dropdown {
             match msg {
                 Msg::MenuKey(key) => return self.dropdown_key(index, key),
@@ -631,7 +850,13 @@ impl App {
                     self.cursor = None;
                     return Task::none();
                 }
-                Msg::Active(_) | Msg::Scanned(_) | Msg::Recheck | Msg::Maximized(_) => (),
+                Msg::Active(_)
+                | Msg::Scanned(_)
+                | Msg::Recheck
+                | Msg::Maximized(_)
+                | Msg::SidebarItem(_)
+                | Msg::SteamTray(_)
+                | Msg::TrayRule(_) => (),
                 _ => {
                     self.dropdown = None;
                     self.cursor = None;
@@ -671,17 +896,27 @@ impl App {
         if finish_guide {
             self.prefs.welcome_done = true;
         }
-        let persist = finish_guide
+        let previous_section = self.db.filter;
+        let mut persist = finish_guide
             || matches!(
                 &msg,
                 Msg::CoverSize(_)
+                    | Msg::ScaleEnd
+                    | Msg::ShowScale(_)
+                    | Msg::Home(_)
                     | Msg::Language(_)
                     | Msg::AutoUpdates(_)
                     | Msg::Appearance(_)
                     | Msg::Typeface(_)
                     | Msg::Density(_)
                     | Msg::Sidebar(_)
+                    | Msg::SidebarItem(_)
+                    | Msg::ContextMenus(_)
+                    | Msg::Avatars(_)
+                    | Msg::Animation(_)
+                    | Msg::AccountMode(_)
                     | Msg::SteamTray(_)
+                    | Msg::TrayRule(_)
                     | Msg::LocalOnly(_)
                     | Msg::MinimizeAfterGame(_)
                     | Msg::CloseTray(_)
@@ -710,6 +945,15 @@ impl App {
             }
             Msg::FrameReady(id, ready) => return self.window_ready(id, ready),
             Msg::Notification(event) => return self.native_event(event),
+            Msg::SteamOpened(result) => {
+                if let Err(e) = result {
+                    let window = self.native_event(notification::Event::Restore);
+                    if matches!(self.panel, Panel::Closed | Panel::MoveGame(_)) {
+                        self.panel = Panel::Info(launch::message(e));
+                    }
+                    return window;
+                }
+            }
             Msg::Park(reason) => return self.park(reason),
             Msg::ParkReady(id, scroll) => return self.finish_park(id, scroll),
             Msg::Maximize => {
@@ -749,6 +993,35 @@ impl App {
                     self.cursor = Some(0)
                 }
             }
+            Msg::Shortcut(key) => return self.shortcut(key),
+            Msg::BadKey => (),
+            Msg::Capture(a) => {
+                if self.panel == Panel::Keys {
+                    self.capture = (self.capture != Some(a)).then_some(a);
+                    self.key_error = None;
+                }
+            }
+            Msg::ClearKey(a) => {
+                if self.panel == Panel::Keys {
+                    self.capture = None;
+                    self.key_error = None;
+                    self.prefs.keys.unbind(a);
+                    persist = true;
+                }
+            }
+            Msg::ResetKeys => {
+                if self.panel == Panel::Keys {
+                    self.prefs.keys = Default::default();
+                    self.capture = None;
+                    self.key_error = None;
+                    persist = true;
+                }
+            }
+            Msg::StreamPrivacy(on) => {
+                self.prefs.private = on;
+                self.copied_friend = None;
+                persist = true;
+            }
             Msg::ShortcutRefresh => {
                 if matches!(self.panel, Panel::Closed | Panel::Welcome(Step::Profiles)) {
                     return self.update(Msg::Refresh);
@@ -756,20 +1029,17 @@ impl App {
             }
             Msg::MenuKey(key) => {
                 if let Panel::Welcome(step) = self.panel {
-                    return match (step, key) {
-                        (Step::Welcome, Named::Enter | Named::ArrowRight)
-                        | (Step::Library, Named::ArrowLeft) => {
-                            self.update(Msg::Show(Panel::Welcome(Step::Profiles)))
+                    let page = match key {
+                        Named::ArrowLeft => step.previous(),
+                        Named::Enter if step.next().is_none() => {
+                            return self.update(Msg::Show(Panel::Closed));
                         }
-                        (Step::Profiles, Named::Enter | Named::ArrowRight) => {
-                            self.update(Msg::Show(Panel::Welcome(Step::Library)))
-                        }
-                        (Step::Profiles, Named::ArrowLeft) => {
-                            self.update(Msg::Show(Panel::Welcome(Step::Welcome)))
-                        }
-                        (Step::Library, Named::Enter) => self.update(Msg::Show(Panel::Closed)),
-                        _ => Task::none(),
+                        Named::ArrowRight | Named::Enter => step.next(),
+                        _ => None,
                     };
+                    return page.map_or_else(Task::none, |step| {
+                        self.update(Msg::Show(Panel::Welcome(step)))
+                    });
                 }
                 if let Some(tab) = self.menu {
                     let items = self.commands(tab);
@@ -816,6 +1086,8 @@ impl App {
             Msg::CheckUpdates => return self.check_updates(false),
             Msg::Checked(_) => unreachable!(),
             Msg::DismissUpdate => self.releases.show_notice = false,
+            Msg::External(action) => return self.external_action(action),
+            Msg::DismissChanges => self.changes.unread = false,
             Msg::ReleasePage => {
                 if self.can_check_updates() && self.releases.version().is_some() {
                     self.releases.show_notice = false;
@@ -828,6 +1100,45 @@ impl App {
             Msg::Typeface(font) => self.prefs.typeface = font,
             Msg::Density(density) => self.prefs.density = density,
             Msg::Sidebar(visible) => self.prefs.sidebar = visible,
+            Msg::SidebarItem(i) => {
+                if let Some(v) = self.prefs.sidebar_items.get_mut(i) {
+                    *v = !*v;
+                }
+            }
+            Msg::Avatars(on) => self.prefs.avatars = on,
+            Msg::Animation(mode) => self.prefs.animation = mode,
+            Msg::AccountMode(mode) => {
+                self.one_choice = None;
+                self.prefs.account_mode = mode;
+            }
+            Msg::ContextMenus(on) => self.prefs.context_menus = on,
+            Msg::Context(i) => {
+                return self.update(Msg::Show(Panel::Context(i, self.motion.menu_origin())));
+            }
+            Msg::Folder(i) | Msg::Store(i) => {
+                if self.local.as_ref().is_none_or(|l| l.inspect)
+                    || (self.prefs.private && matches!(msg, Msg::Folder(_)))
+                {
+                    return Task::none();
+                }
+                let game = &self.db.games[i];
+                let ok = if matches!(msg, Msg::Folder(_)) {
+                    game.installed && game.paths.first().is_some_and(|p| frame::reveal(p))
+                } else {
+                    if game.external {
+                        return Task::none();
+                    }
+                    !self.local_only() && game.id != 0 && updates::store(game.id).is_ok()
+                };
+                self.panel = if ok {
+                    Panel::Closed
+                } else {
+                    Panel::Info(tr!(
+                        "Не удалось открыть выбранное место. Обновите библиотеку и попробуйте ещё раз.",
+                        "Could not open this location. Refresh the library and try again."
+                    ))
+                };
+            }
             Msg::Erase(which) => return self.erase_local(which),
             Msg::LocalOnly(enabled) => {
                 if (self.save_error && self.file.is_none())
@@ -844,8 +1155,26 @@ impl App {
                     self.releases = releases::Releases::default();
                 }
             }
+            Msg::Startup(mode) => {
+                if self.panel != Panel::Options || self.local.as_ref().is_some_and(|l| l.inspect) {
+                    return Task::none();
+                }
+                if self.local.is_some() && (self.file.is_none() || startup::change(mode).is_err()) {
+                    self.desktop.startup_error = true;
+                } else {
+                    self.desktop.startup = mode;
+                    self.desktop.startup_error = false;
+                }
+            }
+            Msg::TrayRule(event) => {
+                self.prefs.toggle_rule(event);
+                if !self.prefs.hides(event) {
+                    self.keep_steam_open();
+                }
+            }
             Msg::SteamTray(enabled) => {
                 self.prefs.steam_tray = enabled;
+                self.prefs.tray_rules.fill(enabled);
                 if !enabled {
                     self.keep_steam_open();
                 }
@@ -853,6 +1182,17 @@ impl App {
             Msg::CloseTray(enabled) => self.prefs.close_to_tray = enabled,
             Msg::MinimizeAfterGame(enabled) => self.prefs.minimize_after_game = enabled,
             Msg::QuickStorage(enabled) => self.prefs.quick_storage = enabled,
+            Msg::ShowScale(show) => self.prefs.show_scale = show,
+            Msg::Scale(value) => {
+                if !self.prefs.list
+                    && self.prefs.show_scale
+                    && self.panel == Panel::Closed
+                    && let Some(&(_, size)) = CoverSize::choices().get(usize::from(value))
+                {
+                    self.prefs.cover_size = size;
+                }
+            }
+            Msg::ScaleEnd => (),
             Msg::CoverSize(size) => {
                 self.prefs.cover_size = size;
                 self.prefs.list = false;
@@ -878,7 +1218,12 @@ impl App {
                     local.importing = false;
                     local.notice = Some(result);
                     if result.is_ok() {
-                        return Task::batch([self.tray_after(Some(id)), self.update(Msg::Refresh)]);
+                        return Task::batch([
+                            self.tray_after(
+                                self.prefs.hides(settings::HideSteam::Sync).then_some(id),
+                            ),
+                            self.update(Msg::Refresh),
+                        ]);
                     }
                 }
             }
@@ -889,8 +1234,12 @@ impl App {
                 if let Some(local) = &mut self.local
                     && !local.scanning
                     && !local.importing
+                    && self.changing_art.is_none()
                 {
                     local.scanning = true;
+                    if self.window.is_none() {
+                        self.refresh_tray();
+                    }
                     return Task::perform(async { Arc::new(steam::discover()) }, Msg::Scanned);
                 }
             }
@@ -907,16 +1256,22 @@ impl App {
                     if local.info.active != active && !local.importing {
                         local.notice = None;
                     }
+                    let changed = local.info.active != active;
                     local.info.active = active;
                     if matches!(self.panel, Panel::Welcome(Step::Profiles))
                         && active.is_some_and(|id| !local.info.profiles.iter().any(|p| p.id == id))
                     {
                         return self.update(Msg::Refresh);
                     }
+                    if changed && self.window.is_none() {
+                        self.refresh_tray()
+                    }
                 }
             }
+            Msg::SwitchAccount(id) => return self.begin_switch(id),
             Msg::CopyFriendCode(id) => {
                 if self.panel == Panel::Steam
+                    && !self.prefs.private
                     && !self.prefs.hidden.contains(&id)
                     && self.profile(id).is_some()
                     && let Some(code) = friend_code(id)
@@ -926,8 +1281,10 @@ impl App {
                 }
             }
             Msg::Hide(id) => {
+                self.one_choice = None;
                 if self.profile(id).is_some() {
                     self.prefs.toggle(id);
+                    self.changes.forget(id);
                     self.apply_visibility();
                     reset = true;
                 }
@@ -952,24 +1309,26 @@ impl App {
                     local.stale = local.info.found && data.is_incomplete_for(&self.db.games);
                     if !local.stale {
                         self.art.clear();
-                        let account = if let Filter::Account(a) = self.db.filter {
-                            local.info.profiles.get(a).map(|p| p.id)
-                        } else {
-                            None
-                        };
-                        let startup = (!local.info.found && data.info.found)
-                            .then_some(data.info.active)
-                            .flatten()
-                            .filter(|&id| data.info.profiles.iter().any(|p| p.id == id));
+                        self.db.remap_sections(|section| {
+                            if let Filter::Account(a) = section {
+                                let id = local.info.profiles.get(a)?.id;
+                                return data
+                                    .info
+                                    .profiles
+                                    .iter()
+                                    .position(|p| p.id == id)
+                                    .map(Filter::Account);
+                            }
+                            Some(section)
+                        });
+                        self.changes.observe(
+                            &local.info,
+                            &data.info,
+                            &self.db.games,
+                            &data.games,
+                            &self.prefs.hidden,
+                        );
                         local.info = data.info.clone();
-                        if let Some(id) = account {
-                            self.db.filter = local
-                                .info
-                                .profiles
-                                .iter()
-                                .position(|p| p.id == id)
-                                .map_or(Filter::All, Filter::Account);
-                        }
                         if let Panel::Rename(id) = self.panel
                             && !local.info.profiles.iter().any(|p| p.id == id)
                         {
@@ -982,8 +1341,12 @@ impl App {
                         };
                         self.library_revision = self.library_revision.wrapping_add(1);
                         self.db.refresh(data.games.clone());
+                        self.attach_external();
                         self.relocalize_library();
                         self.apply_visibility();
+                        if self.home_pending {
+                            self.open_home();
+                        }
                         self.selected = self
                             .db
                             .games
@@ -999,6 +1362,9 @@ impl App {
                                     | Panel::Downloads
                                     | Panel::Members(_)
                                     | Panel::EditCollection(_)
+                                    | Panel::LocalEditor(_)
+                                    | Panel::RunLocal(_)
+                                    | Panel::RemoveLocal(_)
                                     | Panel::DeleteCollection(_)
                                     | Panel::New(None)
                             )
@@ -1009,13 +1375,15 @@ impl App {
                                 .filter(|&i| self.db.visible(i))
                                 .map_or(Panel::Closed, Panel::Details);
                         }
+                        if self.window.is_none() {
+                            self.refresh_tray()
+                        }
                         if background {
                             return self.wake_downloads();
                         }
                         self.motion.reset();
                         return Task::batch([
                             self.wake_downloads(),
-                            self.tray_after(startup),
                             operation::snap_to("games", operation::RelativeOffset::START),
                         ]);
                     }
@@ -1030,6 +1398,13 @@ impl App {
                     }
                 }
             }
+            Msg::Show(Panel::Context(..))
+                if self.panel != Panel::Closed
+                    || !self.prefs.context_menus
+                    || self.menu.is_some() =>
+            {
+                return Task::none();
+            }
             Msg::Show(panel) => {
                 if panel != Panel::Privacy {
                     self.privacy_note = None;
@@ -1037,6 +1412,12 @@ impl App {
                 let changed = self.panel != panel;
                 let was_downloads = self.panel == Panel::Downloads;
                 self.panel = panel;
+                if matches!(panel, Panel::Changes(_)) {
+                    self.changes.unread = false;
+                }
+                if let Panel::Artwork(_) = panel {
+                    self.art_failed = None;
+                }
                 if let Panel::Welcome(step) = panel {
                     let refresh = if step == Step::Profiles && self.local.is_some() {
                         self.update(Msg::Refresh)
@@ -1053,6 +1434,10 @@ impl App {
                     return Task::batch([operate(unfocus()), self.wake_downloads()]);
                 }
                 if let Panel::Rename(id) = panel {
+                    if self.prefs.private {
+                        self.panel = Panel::Steam;
+                        return Task::none();
+                    }
                     self.draft = self.prefs.aliases.get(&id).cloned().unwrap_or_default();
                     return operation::focus("alias");
                 }
@@ -1092,6 +1477,9 @@ impl App {
                 }
             }
             Msg::Escape => {
+                if matches!(self.panel, Panel::Changes(_)) {
+                    return self.update(Msg::Show(Panel::Steam));
+                }
                 if matches!(self.panel, Panel::Archive(..) | Panel::Erase(_)) {
                     return self.update(Msg::Show(Panel::Privacy));
                 }
@@ -1113,10 +1501,33 @@ impl App {
                 self.query = q;
                 reset = true;
             }
+            Msg::Home(home) => {
+                if home == Home::Last {
+                    self.prefs.last_page = self.home_for(self.db.filter)
+                } else {
+                    self.prefs.last_page = Home::All
+                }
+                self.prefs.home = home;
+            }
+            Msg::Refine(f) => {
+                self.db.refine(f);
+                reset = true;
+            }
             Msg::Filter(f) => {
                 if matches!(f,Filter::Collection(c) if c>=self.db.org.collections.len()) {
                     return Task::none();
                 }
+                if let Filter::Account(i) = f
+                    && (self.db.hidden.contains(&i)
+                        || i >= self
+                            .local
+                            .as_ref()
+                            .map_or(library::ACCOUNTS.len(), |l| l.info.profiles.len()))
+                {
+                    return Task::none();
+                }
+                self.home_pending = false;
+                self.one_choice = None;
                 self.db.filter = f;
                 self.query.clear();
                 self.panel = Panel::Closed;
@@ -1141,6 +1552,7 @@ impl App {
             Msg::Fold(a) => self.prefs.folded[a] = !self.prefs.folded[a],
             Msg::Toggle(a) => self.prefs.enabled[a] = !self.prefs.enabled[a],
             Msg::Choose(i, id) => {
+                persist = self.prefs.account_mode == settings::AccountMode::Remember;
                 if !self.choose_user(i, id) {
                     return Task::none();
                 }
@@ -1148,10 +1560,23 @@ impl App {
                     self.panel = Panel::Closed;
                 }
             }
-            Msg::RequestArt(_)
+            Msg::EditImage(slot, reset) => return self.begin_art(slot, reset),
+            Msg::Backup(how) => return self.choose_backup(how),
+            Msg::MergeBackup => self.restore_backup(),
+            Msg::CancelBackup => {
+                if !self.backup_running() {
+                    self.backup = backup::Status::Idle
+                }
+            }
+            Msg::BackupFile(..)
+            | Msg::BackupResult(..)
+            | Msg::ImageChosen(..)
+            | Msg::ImageSaved(..)
+            | Msg::RequestArt(_)
             | Msg::ReceivedArt(_, _)
             | Msg::Browse(_)
             | Msg::Transfers(..)
+            | Msg::GameEnded(..)
             | Msg::OpenedDownloads(_)
             | Msg::LibraryAction(..)
             | Msg::DismissStarted(_) => unreachable!(),
@@ -1225,12 +1650,23 @@ impl App {
                 };
                 organization::toggle(&mut group.games, id);
             }
+            Msg::Draft(s) if matches!(self.panel, Panel::LocalEditor(_)) => {
+                self.draft = s
+                    .chars()
+                    .filter(|&ch| i18n::label_char(ch))
+                    .take(64)
+                    .collect()
+            }
             Msg::Draft(s) if matches!(self.panel, Panel::Members(_)) => {
                 self.draft = s.chars().take(128).collect();
                 return operation::snap_to("candidates", operation::RelativeOffset::START);
             }
             Msg::Draft(s) => {
-                self.draft = s.chars().filter(|ch| !ch.is_control()).take(32).collect()
+                self.draft = s
+                    .chars()
+                    .filter(|&ch| i18n::label_char(ch))
+                    .take(32)
+                    .collect()
             }
             Msg::Create(game) => {
                 if !self.valid_name() || game.is_some_and(|i| i >= self.db.games.len()) {
@@ -1260,7 +1696,9 @@ impl App {
                 let Some(group) = self.db.org.collections.get_mut(index) else {
                     return Task::none();
                 };
-                group.name = self.draft.trim().into();
+                let name = self.draft.trim().to_owned();
+                let previous = std::mem::replace(&mut group.name, name.clone());
+                persist |= self.update_collection_home(&previous, Some(&name));
                 self.panel = Panel::Closed;
             }
             Msg::RemoveCollection(index) => {
@@ -1269,24 +1707,29 @@ impl App {
                 {
                     return Task::none();
                 }
-                self.db.org.collections.remove(index);
-                if let Filter::Collection(cur) = self.db.filter {
-                    if cur == index {
-                        self.db.filter = Filter::All;
-                        self.query.clear();
-                        reset = true;
-                    } else if cur > index {
-                        self.db.filter = Filter::Collection(cur - 1);
-                    }
+                let removed = self.db.org.collections.remove(index);
+                persist |= self.update_collection_home(&removed.name, None);
+                if self.db.filter == Filter::Collection(index) {
+                    self.query.clear();
+                    reset = true;
                 }
+                self.db.remap_sections(|section| match section {
+                    Filter::Collection(i) if i == index => None,
+                    Filter::Collection(i) if i > index => Some(Filter::Collection(i - 1)),
+                    other => Some(other),
+                });
                 self.panel = Panel::Closed;
             }
         }
         if organize && let Some(file) = &self.library_file {
             self.library_error = self.db.org.save(file).is_err();
         }
-        if persist && let Some(file) = &self.file {
-            self.save_error = self.prefs.save(file).is_err();
+        if self.prefs.home == Home::Last && self.db.filter != previous_section {
+            self.prefs.last_page = self.home_for(self.db.filter);
+            persist = true;
+        }
+        if persist {
+            self.save_preferences();
         }
         if reset {
             self.motion.reset();
@@ -1307,7 +1750,7 @@ impl App {
             if matches!(self.db.filter,Filter::Account(a) if self.db.hidden.contains(&a)) {
                 self.db.filter = Filter::All
             }
-            if matches!(self.panel,Panel::Details(i)|Panel::Groups(i)|Panel::New(Some(i)) if i>=self.db.games.len() || !self.db.visible(i))
+            if matches!(self.panel,Panel::Details(i)|Panel::Artwork(i)|Panel::Groups(i)|Panel::New(Some(i)) if i>=self.db.games.len() || !self.db.visible(i))
             {
                 self.panel = Panel::Closed
             }
@@ -1352,12 +1795,29 @@ mod tests {
         assert_eq!(app.panel, Panel::Welcome(Step::Library));
         let _ = app.update(Msg::MenuKey(Named::ArrowLeft));
         assert_eq!(app.panel, Panel::Welcome(Step::Profiles));
+        for page in [
+            Step::Library,
+            Step::Actions,
+            Step::Organize,
+            Step::Custom,
+            Step::Tray,
+            Step::Privacy,
+        ] {
+            let _ = app.update(Msg::MenuKey(Named::ArrowRight));
+            assert_eq!(app.panel, Panel::Welcome(page));
+            if page == Step::Actions {
+                let _ = app.update(Msg::ContextMenus(false));
+                assert_eq!(app.panel, Panel::Welcome(page));
+            }
+        }
         let _ = app.update(Msg::MenuKey(Named::ArrowRight));
+        assert_eq!(app.panel, Panel::Welcome(Step::Privacy));
         let _ = app.update(Msg::MenuKey(Named::Enter));
         assert_eq!(app.panel, Panel::Closed);
         let mut again = App::local_at(Some(path.clone()));
         again.open_guide_if_needed(false);
         assert_eq!(again.panel, Panel::Closed);
+        assert!(!again.prefs.context_menus);
         assert_eq!(again.prefs.appearance, Appearance::Oled);
         assert_eq!(again.prefs.language, Language::English);
         again.open_guide_if_needed(true);
@@ -1514,6 +1974,7 @@ mod tests {
             Panel::Appearance,
             Panel::Library,
             Panel::Steam,
+            Panel::SteamOptions,
             Panel::About,
         ] {
             let _ = app.update(Msg::Show(page));
@@ -1697,5 +2158,60 @@ mod tests {
         assert!(app.prefs.folded[2]);
         assert!(!app.prefs.enabled[1]);
         assert_eq!(app.prefs.resume, 0);
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use settings::Home;
+    #[test]
+    fn opening_a_page_never_switches_steam_and_follows_identity() {
+        let mut a = App::default();
+        let mut local = Local::default();
+        local.info.active = Some(100);
+        for id in [200, 100] {
+            local.info.profiles.push(steam::Profile {
+                id,
+                name: "Profile".into(),
+            });
+        }
+        a.local = Some(local);
+        a.prefs.home = Home::Account(200);
+        a.open_home();
+        assert_eq!(a.db.filter, Filter::Account(0));
+        a.local.as_mut().unwrap().info.profiles.swap(0, 1);
+        a.open_home();
+        assert_eq!(a.db.filter, Filter::Account(1));
+        assert_eq!(a.local.as_ref().unwrap().info.active, Some(100));
+        assert!(a.launch.is_none());
+        a.prefs.hidden.insert(200);
+        a.open_home();
+        assert_eq!(a.db.filter, Filter::All);
+        assert!(a.prefs.forget(200));
+        assert_eq!(a.prefs.home, Home::All);
+    }
+    #[test]
+    fn last_section_is_saved_without_session_filters_and_renames_are_tracked() {
+        let mut a = App::default();
+        let _ = a.update(Msg::Home(Home::Last));
+        let _ = a.update(Msg::Filter(Filter::Starred));
+        let _ = a.update(Msg::Refine(Filter::Missing));
+        let mut b = App {
+            prefs: serde_json::from_slice(&serde_json::to_vec(&a.prefs).unwrap()).unwrap(),
+            ..App::default()
+        };
+        b.open_home();
+        assert_eq!(b.db.filter, Filter::Starred);
+        assert!(b.db.conditions().is_empty());
+        let _ = b.update(Msg::Filter(Filter::Collection(2)));
+        let _ = b.update(Msg::Show(Panel::EditCollection(2)));
+        let _ = b.update(Msg::Draft("Chill".into()));
+        let _ = b.update(Msg::RenameCollection(2));
+        assert_eq!(b.prefs.last_page, Home::Collection("Chill".into()));
+        let _ = b.update(Msg::Show(Panel::DeleteCollection(2)));
+        let _ = b.update(Msg::RemoveCollection(2));
+        b.open_home();
+        assert_eq!(b.db.filter, Filter::All);
     }
 }

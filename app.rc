@@ -1,7 +1,7 @@
 1 ICON "assets/icon.ico"
 1 VERSIONINFO
-FILEVERSION 0,9,7,0
-PRODUCTVERSION 0,9,7,0
+FILEVERSION 0,9,20,0
+PRODUCTVERSION 0,9,20,0
 FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -9,9 +9,9 @@ BEGIN
   BLOCK "040904b0"
   BEGIN
    VALUE "FileDescription", "GameJetty"
-   VALUE "FileVersion", "0.9.7.0"
+   VALUE "FileVersion", "0.9.20.0"
    VALUE "ProductName", "GameJetty"
-   VALUE "ProductVersion", "0.9.7"
+   VALUE "ProductVersion", "0.9.20"
    VALUE "OriginalFilename", "GameJetty.exe"
   END
  END

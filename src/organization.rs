@@ -2,13 +2,15 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io, path::Path};
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Organization {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) external: std::collections::BTreeMap<u32, crate::external::Entry>,
     pub favorites: BTreeSet<u32>,
     pub collections: Vec<Collection>,
 }
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Collection {
     pub name: String,
@@ -33,7 +35,7 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
         && name.chars().count() <= 32
-        && !name.chars().any(char::is_control)
+        && name.chars().all(crate::i18n::label_char)
 }
 impl Organization {
     pub fn can_name(&self, name: &str, editing: Option<usize>) -> bool {
@@ -53,15 +55,20 @@ impl Organization {
             Err(e) => return Err(e),
         };
         let saved: Self = serde_json::from_slice(&data)?;
+        saved.validate()?;
+        Ok(saved)
+    }
+    pub(crate) fn validate(&self) -> io::Result<()> {
         let mut names = BTreeSet::new();
-        if saved.favorites.contains(&0)
-            || saved.collections.iter().any(|c| {
+        if !self.valid_external()
+            || self.favorites.contains(&0)
+            || self.collections.iter().any(|c| {
                 !valid_name(&c.name) || c.games.contains(&0) || !names.insert(c.name.to_lowercase())
             })
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(saved)
+        Ok(())
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
         crate::storage::save(path, self)
@@ -74,6 +81,7 @@ mod tests {
     #[test]
     fn names_are_case_insensitive_and_allow_case_only_rename() {
         let org = Organization {
+            external: Default::default(),
             favorites: BTreeSet::new(),
             collections: vec![Collection::new("Ёж", []), Collection::new("Two", [])],
         };

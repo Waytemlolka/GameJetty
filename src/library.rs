@@ -11,6 +11,7 @@ pub struct Art {
 }
 #[derive(Clone)]
 pub struct Game {
+    pub external: bool,
     pub id: u32,
     pub name: String,
     pub profiles: &'static [usize],
@@ -30,6 +31,7 @@ macro_rules! game {
     ($id:literal,$name:literal,$accounts:expr,$installed:literal,$hours:literal,$last:expr,$size:expr,$pref:literal) => {
         Game {
             id: $id,
+            external: false,
             name: $name.into(),
             profiles: $accounts,
             access: vec![],
@@ -73,7 +75,11 @@ impl crate::App {
         if let Some(local) = &mut self.local {
             local.info.relocalize_profiles();
             for game in self.db.games.iter_mut().filter(|g| g.installed) {
-                game.size = crate::steam::disk_size(game.installed_bytes.unwrap_or_default());
+                game.size = if game.external {
+                    crate::tr!("Сторонняя игра", "Non-Steam game").into()
+                } else {
+                    crate::steam::disk_size(game.installed_bytes.unwrap_or_default())
+                };
             }
             return;
         }
@@ -109,7 +115,7 @@ impl crate::App {
 fn demo() -> Vec<Game> {
     Vec::from(include!("fixture.rs"))
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Filter {
     All,
     Installed,
@@ -120,6 +126,7 @@ pub enum Filter {
     Games,
     Software,
     Demos,
+    External,
     Starred,
     Account(usize),
     Collection(usize),
@@ -130,7 +137,21 @@ pub enum Sort {
     Name,
     Hours,
 }
+impl Filter {
+    fn group(self) -> u8 {
+        match self {
+            Self::Missing | Self::Installed => 1,
+            Self::Personal | Self::Family | Self::Hidden => 2,
+            Self::Games | Self::Software | Self::Demos | Self::External => 3,
+            Self::Starred => 4,
+            _ => 0,
+        }
+    }
+}
+
 pub struct Library {
+    // Session-only. Each section remembers its own independent choices.
+    refinements: std::collections::BTreeMap<Filter, Vec<Filter>>,
     pub filter: Filter,
     pub sort: Sort,
     pub org: Organization,
@@ -142,6 +163,7 @@ impl Default for Library {
         let games = demo();
         let ids = |indices: &[usize]| indices.iter().map(|&i| games[i].id).collect();
         let org = Organization {
+            external: Default::default(),
             favorites: ids(&[0, 2, 3, 5, 8, 11]),
             collections: vec![
                 Collection::new(demo_group(0), ids(&[2, 5, 7, 9, 10, 15, 16])),
@@ -187,6 +209,7 @@ impl Library {
     }
     pub fn empty() -> Self {
         Self {
+            refinements: Default::default(),
             filter: Filter::All,
             hidden: Default::default(),
             sort: Sort::Recent,
@@ -245,7 +268,8 @@ impl Library {
         &self,
         i: usize,
     ) -> impl Iterator<Item = (usize, crate::licenses::Access)> + '_ {
-        self.access_for(i, self.filter == Filter::Hidden)
+        self.access_for(i, self.showing_hidden())
+            .filter(move |(p, _)| !matches!(self.filter, Filter::Account(a) if *p != a))
     }
     fn access_for(
         &self,
@@ -258,31 +282,97 @@ impl Library {
             .copied()
             .filter(move |(p, v)| !self.hidden.contains(p) && v.hidden == hidden)
     }
+    pub fn conditions(&self) -> &[Filter] {
+        self.refinements
+            .get(&self.filter)
+            .map_or(&[], Vec::as_slice)
+    }
+    pub fn showing_hidden(&self) -> bool {
+        self.filter == Filter::Hidden || self.conditions().contains(&Filter::Hidden)
+    }
+    fn with_choice(&self, f: Filter, toggle: bool) -> Vec<Filter> {
+        if f == Filter::All {
+            return Vec::new();
+        }
+        let mut next = self.conditions().to_vec();
+        if f.group() == 0 || f.group() == self.filter.group() {
+            return next;
+        }
+        let active = next.contains(&f);
+        next.retain(|v| v.group() != f.group());
+        if !active || !toggle {
+            next.push(f);
+        }
+        next
+    }
+    pub(crate) fn forget_external_filter(&mut self) {
+        if self.filter == Filter::External {
+            self.filter = Filter::All;
+        }
+        self.refinements.retain(|section, choices| {
+            choices.retain(|choice| *choice != Filter::External);
+            *section != Filter::External && !choices.is_empty()
+        });
+    }
+    pub fn refine(&mut self, f: Filter) {
+        let next = self.with_choice(f, true);
+        if next.is_empty() {
+            self.refinements.remove(&self.filter);
+        } else {
+            self.refinements.insert(self.filter, next);
+        }
+    }
+    pub fn choice_count(&self, f: Filter) -> usize {
+        let choices = self.with_choice(f, false);
+        (0..self.games.len())
+            .filter(|&i| self.matches_with(i, self.filter, &choices))
+            .count()
+    }
+    pub fn remap_sections(&mut self, remap: impl Fn(Filter) -> Option<Filter>) {
+        self.refinements = std::mem::take(&mut self.refinements)
+            .into_iter()
+            .filter_map(|(key, value)| Some((remap(key)?, value)))
+            .collect();
+        self.filter = remap(self.filter).unwrap_or(Filter::All);
+    }
     pub fn visible(&self, i: usize) -> bool {
-        self.matches(i, self.filter)
+        self.matches_with(i, self.filter, self.conditions())
     }
     fn matches(&self, i: usize, f: Filter) -> bool {
+        self.matches_with(i, f, &[])
+    }
+    fn matches_with(&self, i: usize, section: Filter, choices: &[Filter]) -> bool {
         let g = &self.games[i];
-        if f != Filter::Hidden && !g.access.is_empty() && self.access_for(i, false).next().is_none()
-        {
+        let hidden = section == Filter::Hidden || choices.contains(&Filter::Hidden);
+        let account = if let Filter::Account(a) = section {
+            Some(a)
+        } else {
+            None
+        };
+        let license = |mode: Filter| {
+            self.access_for(i, hidden).any(|(p, access)| {
+                account.is_none_or(|a| a == p)
+                    && match mode {
+                        Filter::Family => access.family > 0,
+                        Filter::Personal => access.own,
+                        _ => access.own || access.family > 0,
+                    }
+            })
+        };
+        if (hidden || !g.access.is_empty()) && !license(Filter::All) {
             return false;
         }
-        match f {
-            Filter::Hidden => self.access_for(i, true).next().is_some(),
-            Filter::All => true,
+        let matches = |f: Filter| match f {
+            Filter::Account(a) => {
+                !self.hidden.contains(&a) && (!g.access.is_empty() || g.profiles.contains(&a))
+            }
+            Filter::Hidden | Filter::All => true,
             Filter::Installed => g.installed,
             Filter::Missing => !g.installed,
             Filter::Starred => self.starred(i),
-            Filter::Account(a) => {
-                !self.hidden.contains(&a)
-                    && (g.profiles.contains(&a)
-                        || self
-                            .access_for(i, false)
-                            .any(|(p, access)| p == a && (access.own || access.family > 0)))
-            }
-            Filter::Family => self.access_for(i, false).any(|(_, v)| v.family > 0),
-            Filter::Personal => self.access_for(i, false).any(|(_, v)| v.own),
+            Filter::Family | Filter::Personal => license(f),
             Filter::Games => g.kind == 1,
+            Filter::External => g.external,
             Filter::Software => g.kind == 2,
             Filter::Demos => g.kind == 8,
             Filter::Collection(c) => self
@@ -290,14 +380,15 @@ impl Library {
                 .collections
                 .get(c)
                 .is_some_and(|group| group.games.contains(&g.id)),
-        }
+        };
+        matches(section) && choices.iter().copied().all(matches)
     }
-    // The status bar describes all visible installations, independent of the current search.
+    // Only Steam manifests include a reliable installed size. Local executables can share a directory.
     pub fn installations(&self) -> (usize, Option<u64>) {
         let mut count = 0;
         let mut total = Some(0_u64);
         for (i, game) in self.games.iter().enumerate() {
-            if self.matches(i, Filter::Installed) {
+            if !game.external && self.matches(i, Filter::Installed) {
                 count += 1;
                 total = total
                     .zip(game.installed_bytes)
@@ -312,24 +403,38 @@ impl Library {
             .count()
     }
     pub fn ids(&self, query: &str) -> Vec<usize> {
-        self.ids_for(self.filter, query)
+        self.find_ids(self.filter, self.conditions(), query)
     }
     pub fn ids_for(&self, filter: Filter, query: &str) -> Vec<usize> {
+        self.find_ids(filter, &[], query)
+    }
+    pub fn result_count(&self, query: &str) -> usize {
+        self.matching_ids(self.filter, self.conditions(), query)
+            .count()
+    }
+    fn matching_ids<'a>(
+        &'a self,
+        filter: Filter,
+        choices: &'a [Filter],
+        query: &str,
+    ) -> impl Iterator<Item = usize> + 'a {
         let q = query.trim().to_lowercase();
         let app_id = q.parse::<u32>().ok();
-        let mut ids: Vec<_> = (0..self.games.len())
-            .filter(|&i| {
-                self.matches(i, filter)
-                    && (q.is_empty()
-                        || Some(self.games[i].id) == app_id
-                        || self.games[i].name.to_lowercase().contains(&q))
-            })
-            .collect();
+        (0..self.games.len()).filter(move |&i| {
+            self.matches_with(i, filter, choices)
+                && (q.is_empty()
+                    || Some(self.games[i].id) == app_id
+                    || self.games[i].name.to_lowercase().contains(&q))
+        })
+    }
+    fn find_ids(&self, filter: Filter, choices: &[Filter], query: &str) -> Vec<usize> {
+        let mut ids: Vec<_> = self.matching_ids(filter, choices, query).collect();
         match self.sort {
             // UI panels and account selectors hold stable game indices.
             // Reorder only the projection displayed in the grid and list.
             Sort::Recent => ids.sort_by_key(|&i| std::cmp::Reverse(self.games[i].played)),
-            Sort::Name => ids.sort_by_key(|&i| self.games[i].name.to_lowercase()),
+            // Lowercase once per matching title instead of twice per comparison.
+            Sort::Name => ids.sort_by_cached_key(|&i| self.games[i].name.to_lowercase()),
             Sort::Hours => {
                 ids.sort_by_key(|&i| (std::cmp::Reverse(self.games[i].hours), self.games[i].id))
             }
@@ -340,6 +445,23 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn name_sort_is_stable_and_counts_match_combined_search() {
+        let mut db = Library::default();
+        db.games.truncate(4);
+        for (i, title) in ["Якорь", "ёж", "МАЯК", "маяк"].into_iter().enumerate() {
+            db.games[i].name = title.to_owned();
+            db.games[i].installed = i != 0;
+        }
+        db.sort = Sort::Name;
+        assert_eq!(db.ids("Маяк"), [2, 3]);
+        assert_eq!(db.ids("ёЖ"), [1]);
+        db.filter = Filter::Installed;
+        for term in ["", "я", "МАЯ", "Ёж", "3100000004", "3100000001", "нет"] {
+            assert_eq!(db.result_count(term), db.ids(term).len());
+        }
+        assert_eq!(db.result_count("я"), 2);
+    }
     #[test]
     fn recent_sort_keeps_game_indices_and_ignores_stale_snapshot() {
         let mut db = Library::default();
@@ -473,5 +595,89 @@ mod tests {
                 .iter()
                 .all(|t| catalog.iter().any(|g| g.id == t.id && !g.installed))
         );
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    use crate::licenses::Access;
+
+    #[test]
+    fn license_must_belong_to_this_account_and_refinements_follow_the_section() {
+        let mut db = Library::default();
+        db.games.truncate(3);
+        let own = Access {
+            own: true,
+            ..Default::default()
+        };
+        let family = Access {
+            family: 1,
+            ..Default::default()
+        };
+        for game in &mut db.games {
+            game.profiles = &[];
+            game.installed = true;
+        }
+        db.games[0].access = vec![(0, own), (1, family)];
+        db.games[1].access = vec![(0, family), (1, own)];
+        db.games[1].installed = false;
+        db.games[2].access = vec![(0, family)];
+        db.filter = Filter::Account(0);
+        db.refine(Filter::Family);
+        assert_eq!(db.ids(""), [1, 2]);
+        db.refine(Filter::Missing);
+        assert_eq!(db.ids(""), [1]);
+        assert_eq!(db.count(Filter::Account(0)), 3);
+        db.filter = Filter::Account(1);
+        assert_eq!(db.ids(""), [0, 1]);
+        db.refine(Filter::Family);
+        assert_eq!(db.ids(""), [0]);
+        db.filter = Filter::Account(0);
+        assert_eq!(db.ids(""), [1]);
+        db.refine(Filter::All);
+        assert_eq!(db.ids(""), [0, 1, 2]);
+        db.filter = Filter::Collection(0);
+        db.refine(Filter::Starred);
+        assert_eq!(db.ids(""), [2]);
+        db.filter = Filter::Installed;
+        db.refine(Filter::Family);
+        assert_eq!(db.ids(""), [0, 2]);
+        db.filter = Filter::All;
+        assert_eq!(db.ids("").len(), 3);
+    }
+    #[test]
+    fn hidden_licenses_do_not_leak_between_accounts_or_enable_play() {
+        let mut db = Library::default();
+        db.games.truncate(1);
+        db.games[0].profiles = &[];
+        db.games[0].access = vec![
+            (
+                0,
+                Access {
+                    family: 1,
+                    hidden: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                1,
+                Access {
+                    own: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        db.filter = Filter::Account(0);
+        assert!(db.ids("").is_empty());
+        db.refine(Filter::Hidden);
+        assert_eq!(db.ids(""), [0]);
+        assert!(db.showing_hidden());
+        db.filter = Filter::Account(1);
+        db.refine(Filter::Hidden);
+        assert!(db.ids("").is_empty());
+        db.filter = Filter::Account(0);
+        db.hidden.insert(0);
+        assert!(db.ids("").is_empty());
     }
 }

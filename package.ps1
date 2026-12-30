@@ -29,6 +29,7 @@ try {
         } finally {$archive.Dispose()}
     }
     Assert-GJClean
+    & ./tools/check-source.ps1
     $commit=git rev-parse --verify HEAD
     if($LASTEXITCODE -ne 0){throw 'Missing source revision'}
     $meta=cargo metadata --locked --offline --format-version 1 --no-deps | ConvertFrom-Json
@@ -39,13 +40,12 @@ try {
     $setup="$bundle-Setup.exe"
     $portable="$bundle-portable.zip"
     $source="$bundle-source.zip"
-    foreach($path in $bundle,$setup,$portable,$source){
+    $manifest=Join-Path $root 'SHA256SUMS.txt'
+    foreach($path in $bundle,$setup,$portable,$source,$manifest){
         if(Test-Path -LiteralPath $path){throw "Refusing to overwrite $path"}
     }
     $tracked=@(git ls-tree -r --name-only $commit)
-    if($LASTEXITCODE -ne 0 -or ($tracked -match '\.(json|vdf|acf|csv|log|dmp|exe|dll|zip|pem|key|pdb)$') -or
-       ($tracked -match '(^|/)\.env') -or ($tracked -match '\.jpg$' -notmatch '^assets/demo/') -or
-       @($tracked -match '^assets/demo/.*\.jpg$').Count -ne 72){throw 'Review unexpected source contents'}
+    if($LASTEXITCODE -ne 0){throw 'Could not list source files'}
     & ./tools/notices.ps1 -CargoAbout $about -Check
     & ./build-release.ps1 -Offline
     $target=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{'target'}
@@ -53,12 +53,21 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Rust sysroot unavailable'}
     $payload=@(
         (Join-Path $target 'release/GameJetty.exe')
-        'README.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt'
+        'README.md','README.ru.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt'
         'assets/Geist-OFL.txt','assets/OFL.txt'
         (Join-Path $rustRoot 'share/doc/rust/COPYRIGHT-library.html')
     )
     $null=New-Item -ItemType Directory -Path $bundle
-    foreach($file in $payload){Copy-Item -LiteralPath $file -Destination $bundle}
+    foreach($file in $payload){
+        if($file -in 'README.md','README.ru.md') {
+            # Avoid broken screenshot links and redundant demo images in the installed app.
+            $text=(Get-Content -LiteralPath $file -Raw) -replace '(?m)^!\[[^\]\r\n]+\]\(docs/images/[^)]+\)\r?\n?', ''
+            $text=$text -replace '\]\((CONTRIBUTING|PERF)\.md\)', '](https://github.com/Waytemlolka/GameJetty/blob/main/$1.md)'
+            [IO.File]::WriteAllText((Join-Path $bundle $file),$text)
+        } else {
+            Copy-Item -LiteralPath $file -Destination $bundle
+        }
+    }
     $exe=Join-Path $bundle 'GameJetty.exe'
     & ./installer/build.ps1 -InputDir $bundle -OutputFile $setup -Makensis $compiler -Version $version
     & ./check-binary.ps1 -File $setup
@@ -78,6 +87,11 @@ try {
         (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()+'  '+$relative
     }
     $checksums|Set-Content -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Encoding ascii
+    # Use flat file names for the checksum file distributed with release assets.
+    $public=foreach($file in $portable,$setup,$source){
+        (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()+'  '+(Split-Path -Leaf $file)
+    }
+    $public|Set-Content -LiteralPath $manifest -Encoding ascii
     "GameJetty v$version | $commit | $($files.Count) portable files | $($names.Count) source files"
     $checksums
 } finally {

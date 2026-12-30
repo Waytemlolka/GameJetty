@@ -29,6 +29,9 @@ pub struct Feed {
     wheel: Rc<RefCell<Wheel>>,
 }
 impl Feed {
+    pub fn menu_origin(&self) -> iced::Point {
+        self.wheel.borrow().menu_origin
+    }
     pub fn reset(&mut self) {
         self.anchor = 0.;
         self.wheel.borrow_mut().steps.clear();
@@ -80,6 +83,7 @@ impl Operation for Offset {
 }
 #[derive(Default)]
 struct Wheel {
+    menu_origin: iced::Point,
     // Each detent contributes exactly 60 logical pixels over a short interval.
     steps: Vec<Step>,
 }
@@ -155,6 +159,15 @@ impl Widget<Msg, Theme, Renderer> for Smooth {
         viewport: &Rectangle,
     ) {
         let mut wheel = self.wheel.borrow_mut();
+        // Keep the logical click position before Scrollable translates it.
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+        ) && let Some(mut point) = cursor.position_over(layout.bounds())
+        {
+            point.y -= crate::frame::HEIGHT as f32;
+            wheel.menu_origin = point;
+        }
         match event {
             Event::Mouse(mouse::Event::WheelScrolled {
                 delta: mouse::ScrollDelta::Lines { y, .. },
@@ -290,34 +303,71 @@ impl Widget<Msg, Theme, Renderer> for Smooth {
     }
 }
 
-/// A brief rise for the button inside iced's hover layer. Only the hovered
-/// tile requests frames. Input keeps the final hit box even during the rise.
-pub fn reveal(content: impl Into<El>, game: u32, installed: bool, action: &Msg) -> El {
+/// Do a single lookup per process. Changes in GameJetty are immediate.
+pub(crate) fn system_animations() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    static OS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OS.get_or_init(|| {
+        let mut flag: i32 = 0;
+        // SAFETY: this read-only query fills the supplied BOOL synchronously.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                std::ptr::addr_of_mut!(flag).cast(),
+                0,
+            )
+        };
+        ok != 0 && flag != 0
+    })
+}
+/// The element holds state through redraws. Layout and hit boxes stay fixed.
+/// Even with effects disabled a press is invalidated on a change of game or account.
+pub fn reveal(
+    content: impl Into<El>,
+    game: u32,
+    installed: bool,
+    action: &Msg,
+    enabled: bool,
+) -> El {
     let user = match action {
         Msg::Play(_, id) | Msg::Install(_, id) => Some(*id),
         _ => None,
     };
-    Element::new(Cover {
+    Element::new(Entrance {
         content: content.into(),
-        target: Target {
+        enabled,
+        target: Target::Game {
             game,
             user,
             installed,
         },
     })
 }
-
+pub fn appear<'a>(content: impl Into<Element<'a, Msg>>, enabled: bool) -> Element<'a, Msg> {
+    Element::new(Entrance {
+        content: content.into(),
+        enabled,
+        target: Target::Panel,
+    })
+}
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-struct Target {
-    game: u32,
-    user: Option<u64>,
-    installed: bool,
+enum Target {
+    Game {
+        game: u32,
+        user: Option<u64>,
+        installed: bool,
+    },
+    #[default]
+    Panel,
 }
-struct Cover {
-    content: El,
+struct Entrance<'a> {
+    content: Element<'a, Msg>,
     target: Target,
+    enabled: bool,
 }
-
 #[derive(Default)]
 struct Reveal {
     target: Target,
@@ -325,6 +375,15 @@ struct Reveal {
     offset: f32,
 }
 impl Reveal {
+    fn update_offset(&mut self, enabled: bool, in_view: bool, now: Instant) -> f32 {
+        if enabled && in_view {
+            self.advance(now)
+        } else {
+            self.entered = None;
+            self.offset = 0.;
+            0.
+        }
+    }
     fn advance(&mut self, now: Instant) -> f32 {
         let start = *self.entered.get_or_insert(now);
         let t = (now.saturating_duration_since(start).as_secs_f32() / 0.1).min(1.);
@@ -332,7 +391,7 @@ impl Reveal {
         self.offset
     }
 }
-impl Widget<Msg, Theme, Renderer> for Cover {
+impl Widget<Msg, Theme, Renderer> for Entrance<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Reveal>()
     }
@@ -380,13 +439,15 @@ impl Widget<Msg, Theme, Renderer> for Cover {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<Reveal>();
-        if !cursor.is_over(layout.bounds()) || !cursor.is_over(*viewport) {
+        let in_view = matches!(self.target, Target::Panel)
+            || cursor.is_over(layout.bounds()) && cursor.is_over(*viewport);
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            if state.update_offset(self.enabled, in_view, *now) > 0. {
+                shell.request_redraw()
+            }
+        } else if !in_view && state.entered.is_some() {
             state.entered = None;
             state.offset = 0.;
-        } else if let Event::Window(window::Event::RedrawRequested(now)) = event
-            && state.advance(*now) > 0.
-        {
-            shell.request_redraw();
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
@@ -410,7 +471,27 @@ impl Widget<Msg, Theme, Renderer> for Cover {
         viewport: &Rectangle,
     ) {
         use iced::advanced::Renderer as _;
-        let offset = tree.state.downcast_ref::<Reveal>().offset;
+        let offset = if self.enabled {
+            tree.state.downcast_ref::<Reveal>().offset
+        } else {
+            0.
+        };
+        if offset == 0. {
+            return self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+        }
+        let offset = if matches!(self.target, Target::Panel) {
+            offset * 0.66
+        } else {
+            offset
+        };
         renderer.with_translation(Vector::new(0., offset), |r| {
             self.content.as_widget().draw(
                 &tree.children[0],
@@ -450,11 +531,44 @@ impl Widget<Msg, Theme, Renderer> for Cover {
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, op)
     }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Msg, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opened_windows_honor_animation_preferences_without_moving_hitboxes() {
+        let start = Instant::now();
+        let mut state = Reveal::default();
+        assert_eq!(state.update_offset(false, true, start), 0.);
+        assert_eq!(state.entered, None);
+        assert!(state.update_offset(true, true, start) > 0.);
+        assert_eq!(
+            state.update_offset(true, true, start + Duration::from_millis(120)),
+            0.
+        );
+        assert_eq!(
+            state.update_offset(true, false, start + Duration::from_millis(130)),
+            0.
+        );
+        assert_eq!(state.entered, None);
+    }
     #[test]
     fn cover_reveal_settles_without_a_permanent_frame_timer() {
         let start = Instant::now();

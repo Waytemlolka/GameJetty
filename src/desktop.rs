@@ -31,6 +31,10 @@ pub struct Desktop {
     pending: bool,
     scroll: f32,
     pub measuring: bool,
+    pub at_login: bool,
+    pub start_in_tray: bool,
+    pub startup: crate::startup::Mode,
+    pub startup_error: bool,
 }
 
 fn measure_commands() -> Task<Msg> {
@@ -88,6 +92,7 @@ impl App {
         let (mut app, initial) = Self::start();
         let receiver = match bridge {
             notification::Instance::Primary(active, events) => {
+                active.steam_enabled(app.local.is_some() && !app.local_only());
                 app.desktop.bridge = Some(active);
                 Task::run(events, Msg::Notification)
             }
@@ -102,7 +107,15 @@ impl App {
         } else {
             Task::none()
         };
-        let window = app.show_library();
+        let parked = app.desktop.start_in_tray
+            && app.panel == crate::Panel::Closed
+            && !app.save_error
+            && app.desktop.bridge.as_ref().is_some_and(|b| b.place());
+        let window = if parked {
+            Task::none()
+        } else {
+            app.show_library()
+        };
         (app, Task::batch([window, initial, receiver, probe]))
     }
 
@@ -145,15 +158,55 @@ impl App {
         task.discard()
     }
     pub fn native_event(&mut self, event: notification::Event) -> Task<Msg> {
-        match event {
-            notification::Event::Exit => self.quit(),
-            notification::Event::Restore => {
-                if self.window.is_none() {
-                    self.desktop.restoring = true;
-                }
-                self.show_library()
-            }
+        use crate::{Filter, Panel, notification::Event};
+        if event == Event::Exit {
+            return self.quit();
         }
+        if event == Event::Steam
+            && self.local.is_some()
+            && !self.local_only()
+            && self.launch.is_none()
+        {
+            self.keep_steam_open();
+            return Task::perform(async { crate::launch::open_client() }, Msg::SteamOpened);
+        }
+        if self.can_run_parked(event) {
+            let task = self.tray_dispatch(event);
+            self.refresh_tray();
+            return task;
+        }
+        if self.window.is_none() {
+            self.desktop.restoring = true;
+        }
+        let show = self.show_library();
+        // Keep ongoing actions and unsaved dialogs intact.
+        if self.launch.is_some()
+            || !matches!(
+                self.panel,
+                Panel::Closed | Panel::Downloads | Panel::Details(_)
+            )
+        {
+            return show;
+        }
+        let action = match event {
+            Event::Settings => self.update(Msg::Show(Panel::Options)),
+            Event::Game(..) | Event::Profile(_) => self.tray_dispatch(event),
+            Event::Recent => {
+                let Some(i) = self.db.recent(self.local.is_some()) else {
+                    return Task::batch([show, self.update(Msg::Filter(Filter::All))]);
+                };
+                Task::batch([
+                    self.update(Msg::Filter(Filter::All)),
+                    self.update(Msg::Show(Panel::Details(i))),
+                ])
+            }
+            Event::Accounts if self.local.is_some() => self.update(Msg::Show(Panel::Steam)),
+            Event::Accounts => self.update(Msg::Show(Panel::Navigation)),
+            Event::Favorites => self.update(Msg::Filter(Filter::Starred)),
+            Event::Downloads => self.update(Msg::Show(Panel::Downloads)),
+            _ => Task::none(),
+        };
+        Task::batch([show, action])
     }
     pub fn opened(&mut self, id: window::Id, size: Size, position: Option<Point>) -> Task<Msg> {
         if self.window != Some(id) {
@@ -247,6 +300,7 @@ impl App {
         let Some(bridge) = &self.desktop.bridge else {
             return window::minimize(id, true);
         };
+        self.refresh_tray();
         if !bridge.place() {
             bridge.remove();
             if self.desktop.measuring {

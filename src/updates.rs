@@ -13,12 +13,18 @@ use windows_sys::{
     core::w,
 };
 
-const REPO: Option<&str> = option_env!("GAMEJETTY_REPOSITORY");
+fn release_channel(custom: Option<&str>) -> Option<&str> {
+    custom.or_else(|| env!("CARGO_PKG_REPOSITORY").strip_prefix("https://github.com/"))
+}
+fn channel() -> Option<&'static str> {
+    release_channel(option_env!("GAMEJETTY_REPOSITORY"))
+}
 const MAX_BODY: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Unconfigured,
+    NoRelease,
     Unavailable,
     Invalid,
 }
@@ -46,11 +52,11 @@ fn repository(value: Option<&str>) -> Result<&str, Error> {
 }
 
 pub(crate) fn configured() -> bool {
-    repository(REPO).is_ok()
+    repository(channel()).is_ok()
 }
 
 pub(crate) fn check() -> Result<Option<String>, Error> {
-    check_with(REPO, env!("CARGO_PKG_VERSION"), fetch)
+    check_with(channel(), env!("CARGO_PKG_VERSION"), fetch)
 }
 
 fn check_with(
@@ -98,8 +104,14 @@ fn version(tag: &str) -> Result<[u32; 3], Error> {
 }
 
 pub(crate) fn open_releases() -> Result<(), Error> {
-    let repo = repository(REPO)?;
-    let url = wide(&format!("https://github.com/{repo}/releases"));
+    let repo = repository(channel())?;
+    open_page(&format!("https://github.com/{repo}/releases"))
+}
+pub(crate) fn store(app: u32) -> Result<(), Error> {
+    open_page(&format!("https://store.steampowered.com/app/{app}/"))
+}
+fn open_page(page: &str) -> Result<(), Error> {
+    let url = wide(page);
     // SAFETY: the UTF-16 URL is NUL terminated for the duration of this call.
     let result = unsafe {
         ShellExecuteW(
@@ -138,6 +150,14 @@ impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: handles are uniquely owned and dropped child before parent.
         unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+fn http_status(code: u32) -> Result<(), Error> {
+    match code {
+        200 => Ok(()),
+        404 => Err(Error::NoRelease),
+        _ => Err(Error::Unavailable),
     }
 }
 
@@ -200,10 +220,10 @@ fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
             &mut length,
             null_mut(),
         ) == 0
-            || status != 200
         {
             return Err(Error::Unavailable);
         }
+        http_status(status)?;
 
         let mut body = Vec::new();
         let mut buffer = [0u8; 8192];
@@ -241,6 +261,32 @@ pub(crate) fn check_fixture(json: &[u8]) -> Result<Option<String>, Error> {
 mod tests {
     use super::*;
     const SAMPLE: Option<&str> = Some("example/GameJetty");
+
+    #[test]
+    fn release_channel_uses_package_owner_and_respects_explicit_opt_out() {
+        let default = release_channel(None);
+        assert_eq!(repository(default), Ok("Waytemlolka/GameJetty"));
+        assert_eq!(
+            repository(release_channel(Some("other/fork"))),
+            Ok("other/fork")
+        );
+        assert_eq!(
+            repository(release_channel(Some(""))),
+            Err(Error::Unconfigured)
+        );
+        assert_eq!(
+            check_with(default, "1.0.0", |path| {
+                assert_eq!(path, "/repos/Waytemlolka/GameJetty/releases/latest");
+                http_status(404)?;
+                panic!("must not read the error body")
+            }),
+            Err(Error::NoRelease)
+        );
+        assert_eq!(http_status(200), Ok(()));
+        for code in [204, 301, 401, 403, 429, 500] {
+            assert_eq!(http_status(code), Err(Error::Unavailable));
+        }
+    }
 
     #[test]
     fn missing_or_unsafe_target_does_not_send_a_request() {

@@ -2,8 +2,8 @@
 //! Steam owns the installation dialogs and all changes to game files.
 //! Switching and submitting the AppID are separate, cancellable steps.
 #[path = "tray.rs"]
-mod tray;
-use crate::{App, Msg, Panel, activity, steam, transfers};
+pub(crate) mod tray;
+use crate::{App, Msg, Panel, activity, settings::HideSteam, steam, transfers};
 use iced::Task;
 use std::{
     path::{Path, PathBuf},
@@ -80,14 +80,24 @@ const SUBMITTED: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    Change,
     Play,
     Install,
     Uninstall,
 }
 
 impl Action {
+    pub(crate) fn hide_event(self) -> HideSteam {
+        match self {
+            Self::Change => HideSteam::Switch,
+            Self::Play => HideSteam::Launch,
+            Self::Install => HideSteam::Install,
+            Self::Uninstall => HideSteam::Uninstall,
+        }
+    }
     fn allowed(self, installed: bool, access: impl FnOnce() -> bool) -> bool {
         match self {
+            Self::Change => false,
             Self::Play => installed && access(),
             Self::Install => !installed && access(),
             // Removing local files is independent of which account owns the game.
@@ -141,6 +151,7 @@ struct Request {
     original: Option<u64>,
     app: u32,
     tray: bool,
+    switch_tray: bool,
     quick: bool,
     gate: Arc<AtomicU8>,
 }
@@ -205,7 +216,7 @@ fn game_command(root: &Path, tray: bool, app: u32) -> Command {
     cmd
 }
 fn action_command(root: &Path, action: Action, tray: bool, quick: bool, app: u32) -> Command {
-    if quick && action != Action::Play {
+    if quick && matches!(action, Action::Install | Action::Uninstall) {
         // Only a fixed command and the numeric AppID. Steam chooses its library
         // and owns the transfer. Never retry a destructive command implicitly.
         let mut cmd = client_command(root, tray, true);
@@ -220,6 +231,8 @@ fn action_command(root: &Path, action: Action, tray: bool, quick: bool, app: u32
     // Keep storage dialogs visible even when launches normally use the tray.
     // Pass a single fixed-scheme URI as an argument, without invoking a shell.
     let uri = match action {
+        // Change never reaches dispatch. Even a malformed request cannot install or launch.
+        Action::Change => return steam_command(root),
         Action::Play => return game_command(root, tray, app),
         Action::Install => format!("steam://install/{app}"),
         Action::Uninstall => format!("steam://uninstall/{app}"),
@@ -229,6 +242,11 @@ fn action_command(root: &Path, action: Action, tray: bool, quick: bool, app: u32
     cmd
 }
 
+pub(crate) fn open_client() -> Result<()> {
+    let root = client_root()?;
+    let _ = current(&root)?;
+    steam_command(&root).spawn().map(|_| ()).map_err(|_| FAILED)
+}
 pub(crate) fn open_downloads() -> Result<()> {
     let root = client_root()?;
     let _ = current(&root)?;
@@ -315,7 +333,11 @@ fn check_transfers(root: &Path) -> Result<()> {
 }
 
 fn switch(req: &Request) -> Result<Phase> {
-    let root = checked_root(req)?;
+    let root = if req.action == Action::Change {
+        client_root()?
+    } else {
+        checked_root(req)?
+    };
     let running = activity::client_running()?;
     let selector = steam::saved_selector(&root, req.user);
     let active = current(&root)?;
@@ -364,7 +386,7 @@ fn switch(req: &Request) -> Result<Phase> {
         Switch::Start => req.check()?,
     }
     // After shutdown, even a late cancellation must not leave Steam closed.
-    start_client(&root, selector.as_deref(), req.tray)?;
+    start_client(&root, selector.as_deref(), req.switch_tray)?;
     Ok(Phase::Waiting)
 }
 
@@ -380,7 +402,7 @@ fn wait_for_session(req: &Request) -> Result<Phase> {
                 matches += 1;
                 if matches >= 4 {
                     req.check()?;
-                    if req.tray {
+                    if req.switch_tray {
                         tray::minimize(&root, req.user);
                     }
                     return Ok(Phase::Checking);
@@ -398,6 +420,9 @@ fn dispatch(
     active: Option<u64>,
     send: impl FnOnce(u32) -> Result<()>,
 ) -> Result<Phase> {
+    if req.action == Action::Change {
+        return Err(NO_ACCESS);
+    }
     if req.action == Action::Uninstall && req.quick && (active.is_none() || req.original != active)
     {
         return Err(CHANGED);
@@ -451,7 +476,23 @@ fn verify(req: &Request) -> Result<Phase> {
     ))
 }
 impl App {
+    pub(crate) fn hide_at_startup(&self) -> Task<Msg> {
+        let login = self.desktop.at_login;
+        if self.local_only()
+            || self.local.is_none()
+            || matches!(self.panel, Panel::Welcome(_))
+            || !self.prefs.hides(if login {
+                HideSteam::Login
+            } else {
+                HideSteam::Open
+            })
+        {
+            return Task::none();
+        }
+        Task::future(tray::at_start(login)).discard()
+    }
     pub(crate) fn keep_steam_open(&mut self) {
+        self.downloads.exit_watch = None;
         tray::cancel();
         for pending in self.downloads.waiting.values_mut() {
             pending.tray_user = None;
@@ -478,7 +519,7 @@ impl App {
     pub(crate) fn quick_action(&self, action: Action, index: usize) -> bool {
         self.prefs.quick_storage
             && self.local.as_ref().is_some_and(|local| match action {
-                Action::Play => false,
+                Action::Change | Action::Play => false,
                 // Leave volume selection to Steam if there is any ambiguity.
                 Action::Install => local.info.folders.len() == 1 && local.info.problems == 0,
                 Action::Uninstall => {
@@ -488,17 +529,55 @@ impl App {
     }
 
     fn permitted(&self, l: &Launch) -> bool {
+        if l.action == Action::Change {
+            return self.can_switch_to(l.user);
+        }
         self.local
             .as_ref()
             .is_some_and(|l| !l.scanning && !l.importing && !l.stale)
             && !self.downloads.busy(l.app)
             && self.db.games.get(l.index).is_some_and(|g| {
-                g.id == l.app
+                !g.external
+                    && g.id == l.app
                     && self.db.visible(l.index)
                     && l.action.allowed(g.installed, || {
                         self.launch_users(l.index).iter().any(|u| u.0 == l.user)
                     })
             })
+    }
+    fn can_switch_to(&self, user: u64) -> bool {
+        !self.local_only()
+            && !self.prefs.hidden.contains(&user)
+            && user != 0
+            && self.local.as_ref().is_some_and(|l| {
+                !l.scanning
+                    && !l.importing
+                    && !l.stale
+                    && l.info.found
+                    && l.info.profiles.iter().any(|p| p.id == user)
+            })
+    }
+    pub(crate) fn begin_switch(&mut self, user: u64) -> Task<Msg> {
+        if self.panel != Panel::Steam || self.launch.is_some() || !self.can_switch_to(user) {
+            return Task::none();
+        }
+        let original = self.local.as_ref().and_then(|l| l.info.active);
+        if original == Some(user) {
+            return Task::none();
+        }
+        self.keep_steam_open();
+        self.panel = Panel::Launch;
+        self.launch = Some(Launch {
+            action: Action::Change,
+            quick: false,
+            app: 0,
+            index: 0,
+            user,
+            original,
+            phase: Phase::Confirm,
+            gate: Arc::new(AtomicU8::new(OPEN)),
+        });
+        Task::none()
     }
     pub(crate) fn begin_play(&mut self, app: u32, user: u64) -> Task<Msg> {
         self.begin_action(Action::Play, app, user)
@@ -517,9 +596,15 @@ impl App {
         let Some(i) = self.db.games.iter().position(|g| g.id == app) else {
             return Task::none();
         };
+        if self.db.games[i].external {
+            return Task::none();
+        }
         if action != Action::Uninstall && self.selected_user(i) != Some(user) {
             self.panel = Panel::Details(i);
             return Task::none();
+        }
+        if action != Action::Uninstall {
+            self.one_choice = None;
         }
         let original = self.local.as_ref().and_then(|l| l.info.active);
         tray::cancel();
@@ -565,7 +650,17 @@ impl App {
                 .as_ref()
                 .is_some_and(|l| l.phase == Phase::Started && Arc::ptr_eq(&l.gate, gate))
         {
+            let changed = self
+                .launch
+                .as_ref()
+                .is_some_and(|l| l.action == Action::Change);
             let refresh = self.cancel_play();
+            if self.window.is_none() {
+                self.refresh_tray()
+            }
+            if changed {
+                return refresh;
+            }
             return Task::batch([refresh, self.park(crate::desktop::Reason::Game)]);
         }
         Task::none()
@@ -584,8 +679,12 @@ impl App {
                 return Task::none();
             }
         }
+        let changed = self
+            .launch
+            .as_ref()
+            .is_some_and(|l| l.action == Action::Change);
         self.launch = None;
-        self.panel = Panel::Closed;
+        self.panel = if changed { Panel::Steam } else { Panel::Closed };
         self.update(Msg::Recheck)
     }
     pub(crate) fn next_phase(&mut self, phase: Phase) -> Task<Msg> {
@@ -609,6 +708,13 @@ impl App {
             phase
         };
         let l = self.launch.as_mut().unwrap();
+        // A standalone switch ends as soon as the session is verified. It
+        // never enters submit(), no AppID or game installation is required.
+        let phase = match (l.action, phase) {
+            (Action::Change, Phase::Checking) => Phase::Started,
+            (Action::Change, Phase::Sent) => Phase::Failed(NO_ACCESS),
+            _ => phase,
+        };
         l.phase = phase;
         if phase == Phase::Sent {
             if l.action != Action::Uninstall
@@ -632,13 +738,25 @@ impl App {
             }
         }
         if phase == Phase::Started {
+            if l.action == Action::Change
+                && let Some(local) = self.local.as_mut()
+            {
+                local.info.active = Some(l.user);
+                local.notice = None;
+            }
             if l.action == Action::Play {
                 self.db.record_launch(l.app);
+                self.downloads.exit_watch = self
+                    .prefs
+                    .hides(HideSteam::Exit)
+                    .then(|| crate::downloads::ExitWatch::new(l.app, l.user));
             }
             let gate = l.gate.clone();
             let user = l.user;
+            // A standalone switch already applied its one-shot tray preference in wait_for_session.
+            let hide = l.action == Action::Play && self.prefs.hides(HideSteam::Launch);
             return Task::batch([
-                self.tray_after(Some(user)),
+                self.tray_after(hide.then_some(user)),
                 self.update(Msg::Recheck),
                 Task::perform(
                     async {
@@ -649,12 +767,20 @@ impl App {
             ]);
         }
         if phase.finished() {
-            return self.update(Msg::Recheck);
+            let check = self.update(Msg::Recheck);
+            if self.window.is_none() && matches!(phase, Phase::Failed(_)) {
+                return Task::batch([
+                    check,
+                    self.native_event(crate::notification::Event::Restore),
+                ]);
+            }
+            return check;
         }
         let req = Request {
             action: l.action,
             app: l.app,
-            tray: self.prefs.steam_tray,
+            tray: self.prefs.hides(l.action.hide_event()),
+            switch_tray: self.prefs.hides(HideSteam::Switch),
             quick: l.quick,
             user: l.user,
             original: l.original,
@@ -687,6 +813,7 @@ mod tests {
             user: 2,
             app: 701,
             tray: false,
+            switch_tray: false,
             quick: false,
             gate: Arc::new(AtomicU8::new(OPEN)),
         }

@@ -10,7 +10,13 @@ impl App {
         let count = users.len();
         if count == 0 {
             let game = &self.db.games[i];
-            let line = if self.db.filter == Filter::Hidden {
+            let line = if game.external {
+                if game.installed {
+                    crate::tr!("Сторонняя", "Non-Steam")
+                } else {
+                    crate::tr!("Нет файла", "Missing file")
+                }
+            } else if self.db.showing_hidden() {
                 crate::tr!("Скрыто в Steam", "Hidden in Steam")
             } else if game.installed {
                 crate::tr!("Только на ПК", "On this PC only")
@@ -75,6 +81,23 @@ impl App {
     /// ownership from a local installation or switch away from a saved user.
     pub(super) fn game_action(&self, i: usize) -> (&'static str, &'static str, Msg) {
         let game = &self.db.games[i];
+        if game.external {
+            if !self.can_manage_external() {
+                return ("info", crate::tr!("Подробнее", "Details"), Msg::Select(i));
+            }
+            if game.installed {
+                return (
+                    "play",
+                    crate::tr!("Играть", "Play"),
+                    Msg::External(Act::ConfirmRun(game.id)),
+                );
+            }
+            return (
+                "folder",
+                crate::tr!("Указать файл", "Locate file"),
+                Msg::External(Act::Edit(game.id)),
+            );
+        }
         if self.downloads.busy(game.id) {
             return (
                 "dl",
@@ -142,9 +165,13 @@ impl App {
         let label = self
             .label(title, if compact { 12. } else { 14. }, 17)
             .font(self.face(Weight::Semibold));
-        let line = row![icon(symbol, if compact { 13. } else { 15. }, 17), label]
-            .align_y(Center)
-            .spacing(if compact { 5 } else { 8 });
+        let line = if w < 118. {
+            row![label].align_y(Center)
+        } else {
+            row![icon(symbol, if compact { 13. } else { 15. }, 17), label]
+                .align_y(Center)
+                .spacing(if compact { 5 } else { 8 })
+        };
         let button = self.btn(
             container(line)
                 .center_x(Fill)
@@ -166,7 +193,13 @@ impl App {
                 ..Default::default()
             });
         let g = &self.db.games[i];
-        crate::motion::reveal(container(panel).align_bottom(h), g.id, g.installed, &action)
+        crate::motion::reveal(
+            container(panel).align_bottom(h),
+            g.id,
+            g.installed,
+            &action,
+            self.prefs.animation.enabled(),
+        )
     }
     pub(super) fn launch_choices(&self, i: usize) -> El {
         let Some(local) = &self.local else {
@@ -199,7 +232,7 @@ impl App {
             .spacing(2)
             .width(Fill);
             let mut item = row![
-                icon(if access.own { "steam" } else { "people" }, 17., 197),
+                self.avatar(user, 26., if access.own { "steam" } else { "people" }),
                 text
             ]
             .align_y(Center)
@@ -242,7 +275,7 @@ impl App {
             return space().into();
         };
         use crate::launch::Action;
-        let g = &self.db.games[l.index];
+        let change = l.action == Action::Change;
         let remove = l.action == Action::Uninstall;
         let install = l.action == Action::Install;
         let (title, note): (&str, String) = match l.phase {
@@ -348,12 +381,14 @@ impl App {
                     "Waiting for Steam to confirm. You can close this window."
                 ).into(),
             ),
+            Phase::Started if change=>(crate::tr!("Аккаунт выбран","Account selected"),crate::tr!("Steam подтвердил вход.","Steam confirmed sign-in.").into()),
             Phase::Started => (
                 crate::tr!("Запущено в Steam", "Launched in Steam"),
                 crate::tr!("Steam подтвердил запуск приложения.", "Steam confirmed the launch.").into(),
             ),
             Phase::Failed(msg) => (
                 match l.action {
+                    Action::Change=>crate::tr!("Смена аккаунта","Account switch"),
                     Action::Play => crate::tr!("Статус запуска", "Launch status"),
                     Action::Install => crate::tr!("Установка", "Installation"),
                     Action::Uninstall => crate::tr!("Удаление", "Uninstall"),
@@ -361,27 +396,42 @@ impl App {
                 crate::launch::message(msg).into(),
             ),
         };
-        let name = if remove {
-            crate::tr_format!("На диске  ·  {}", "On disk  ·  {}", g.size)
-        } else {
-            self.user_label(l.user)
-        };
-        let product = column![
-            self.bold(&g.name, 16.)
-                .wrapping(text::Wrapping::WordOrGlyph),
+        let colors = self.colors();
+        let card: El = if change {
             row![
-                icon(if remove { "drive" } else { "steam" }, 15., GRAY),
-                self.label(name, 14., 214)
+                self.avatar(l.user, 36., "steam"),
+                self.bold(self.user_label(l.user), 16.)
                     .wrapping(text::Wrapping::WordOrGlyph)
             ]
-            .spacing(7)
-        ]
-        .spacing(5);
-        let colors = self.colors();
-        let cover = self.rounded_photo(&g.art.cover, 48, 72., CONTROL_RADIUS, colors.shell);
+            .spacing(10)
+            .align_y(Center)
+            .into()
+        } else {
+            let Some(g) = self.db.games.get(l.index) else {
+                return space().into();
+            };
+            let name = if remove {
+                crate::tr_format!("На диске  ·  {}", "On disk  ·  {}", g.size)
+            } else {
+                self.user_label(l.user)
+            };
+            let product = column![
+                self.bold(&g.name, 16.)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                row![
+                    icon(if remove { "drive" } else { "steam" }, 15., GRAY),
+                    self.label(name, 14., 214)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                ]
+                .spacing(7)
+            ]
+            .spacing(5);
+            let cover = self.rounded_photo(&g.art.cover, 48, 72., CONTROL_RADIUS, colors.shell);
+            row![cover, product].spacing(13).align_y(Center).into()
+        };
         let mut info = column![
             self.bold(title, 19.),
-            row![cover, product].spacing(13).align_y(Center),
+            card,
             self.label(note, 14., 207).wrapping(text::Wrapping::Word)
         ]
         .spacing(15);

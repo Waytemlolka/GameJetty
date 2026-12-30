@@ -16,7 +16,7 @@ if ([IO.Path]::GetExtension($out) -ine '.exe' -or (Test-Path -LiteralPath $out))
     throw 'Output must be a new .exe path.'
 }
 $compiler=(Get-Command -Name $Makensis -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$files='GameJetty.exe','README.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt','Geist-OFL.txt','OFL.txt','COPYRIGHT-library.html'
+$files='GameJetty.exe','README.md','README.ru.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt','Geist-OFL.txt','OFL.txt','COPYRIGHT-library.html'
 foreach($name in $files){
     $item=Get-Item -LiteralPath (Join-Path $root $name)
     if($item.PSIsContainer -or $item.Length -lt 1 -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint){

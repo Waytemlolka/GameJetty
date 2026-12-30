@@ -1,4 +1,5 @@
 use super::*;
+use crate::shortcuts::Action;
 use crate::{
     CoverSize,
     frame::{BUTTON, HEIGHT, MENUS},
@@ -8,7 +9,7 @@ use iced::widget::column;
 pub(crate) struct Command {
     title: &'static str,
     symbol: &'static str,
-    shortcut: &'static str,
+    shortcut: String,
     pub(crate) action: Msg,
     group: Option<&'static str>,
     checked: bool,
@@ -19,7 +20,7 @@ impl Command {
             title,
             symbol,
             action,
-            shortcut: "",
+            shortcut: String::new(),
             group: None,
             checked: false,
         }
@@ -28,8 +29,8 @@ impl Command {
         self.group = Some(name);
         self
     }
-    fn key(mut self, key: &'static str) -> Self {
-        self.shortcut = key;
+    fn key(mut self, key: &str) -> Self {
+        self.shortcut = key.to_owned();
         self
     }
     fn checked(mut self, value: bool) -> Self {
@@ -52,13 +53,14 @@ impl App {
                     crate::tr!("Загрузки", "Downloads"),
                     "dl",
                     Msg::Show(Panel::Downloads),
-                ),
+                )
+                .key(self.prefs.keys.get(Action::Downloads)),
                 Command::new(
                     crate::tr!("Обновить библиотеку", "Refresh library"),
                     "refresh",
                     Msg::Refresh,
                 )
-                .key("F5"),
+                .key(self.prefs.keys.get(Action::Refresh)),
             ]);
         }
     }
@@ -74,11 +76,21 @@ impl App {
         };
         match tab {
             0 => {
-                let mut entries = vec![C::new(
-                    crate::tr!("Настройки", "Settings"),
-                    "settings",
-                    Msg::Show(Panel::Options),
-                )];
+                let mut entries = vec![
+                    C::new(
+                        crate::tr!("Настройки", "Settings"),
+                        "settings",
+                        Msg::Show(Panel::Options),
+                    )
+                    .key(self.prefs.keys.get(Action::Settings)),
+                ];
+                if self.can_manage_external() {
+                    entries.push(C::new(
+                        crate::tr!("Добавить стороннюю игру…", "Add a non-Steam game…"),
+                        "plus",
+                        Msg::External(crate::external::Act::Add),
+                    ));
+                }
                 self.add_library_commands(&mut entries);
                 entries.push(if self.local.is_some() {
                     about().group("")
@@ -108,14 +120,10 @@ impl App {
                     C::new(crate::tr!("Список", "List"), "list", Msg::Layout(true))
                         .checked(self.prefs.list),
                 ];
-                for (title, size) in [
-                    (crate::tr!("Маленькие", "Small"), CoverSize::Small),
-                    (crate::tr!("Обычные", "Medium"), CoverSize::Normal),
-                    (crate::tr!("Крупные", "Large"), CoverSize::Large),
-                ] {
+                for (title, size) in CoverSize::choices() {
                     let mut entry = C::new(title, "", Msg::CoverSize(size))
                         .checked(self.prefs.cover_size == size);
-                    if size == CoverSize::Small {
+                    if size == CoverSize::Tiny {
                         entry = entry.group(crate::tr!("Размер обложек", "Cover size"))
                     }
                     entries.push(entry)
@@ -130,6 +138,11 @@ impl App {
                     .checked(self.prefs.resume != 0),
                 );
                 entries.push(C::new(
+                    crate::tr!("Все разделы…", "All sections…"),
+                    "sidebar",
+                    Msg::Show(Panel::Navigation),
+                ));
+                entries.push(C::new(
                     crate::tr!("Настроить разделы…", "Customize sections…"),
                     "lib",
                     Msg::Show(Panel::Options),
@@ -143,17 +156,29 @@ impl App {
                         "search",
                         Msg::Focus,
                     )
-                    .key("Ctrl + K"),
+                    .key(self.prefs.keys.get(Action::Find)),
                     C::new(
                         crate::tr!("Создать коллекцию…", "Create collection…"),
                         "folder",
                         Msg::Show(Panel::New(None)),
                     ),
                 ];
+                if self.can_manage_external() {
+                    entries.push(C::new(
+                        crate::tr!("Добавить стороннюю игру…", "Add a non-Steam game…"),
+                        "plus",
+                        Msg::External(crate::external::Act::Add),
+                    ));
+                }
                 self.add_library_commands(&mut entries);
                 entries
             }
             _ => vec![
+                C::new(
+                    crate::tr!("Знакомство с GameJetty", "GameJetty tour"),
+                    "home",
+                    Msg::Show(Panel::Welcome(crate::Step::Welcome)),
+                ),
                 C::new(
                     crate::tr!("Горячие клавиши", "Keyboard shortcuts"),
                     "keys",

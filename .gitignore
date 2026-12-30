@@ -18,6 +18,13 @@ steam-*.json
 *.vdf
 *.log
 *.dmp
+*.gjbackup
+*.gjart
+*.cycles.csv
+*.sqlite
+*.db
+/coverage/
+*.bak
 
 # Original prototype art stays local. Only the generated assets/demo ships.
 /assets/*-cover.jpg

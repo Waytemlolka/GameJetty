@@ -26,10 +26,19 @@ const REMOVE: u32 = WM_APP + 12;
 const WAKE: u32 = WM_APP + 13;
 const END: u32 = WM_APP + 14;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+const STEAM_ON: u32 = WM_APP + 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Restore,
+    Recent,
+    Favorites,
+    Accounts,
+    Downloads,
+    Settings,
+    Game(u32, Option<u64>),
+    Profile(u64),
+    Steam,
     Exit,
 }
 pub enum Instance {
@@ -38,11 +47,23 @@ pub enum Instance {
     Unavailable,
 }
 pub struct Bridge {
+    choices: SharedMenu,
     hwnd: usize,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Bridge {
+    pub(crate) fn set_shortcuts(&self, value: Shortcuts) {
+        if let Ok(mut menu) = self.choices.lock() {
+            *menu = value
+        }
+    }
+    pub fn steam_enabled(&self, enabled: bool) {
+        // SAFETY: local value sent only to our own tray window.
+        unsafe {
+            PostMessageW(self.hwnd as HWND, STEAM_ON, usize::from(enabled), 0);
+        }
+    }
     pub fn place(&self) -> bool {
         let mut result = 0;
         // SAFETY: the receiver is our own window. No pointers cross the message boundary.
@@ -91,7 +112,9 @@ impl Drop for Bridge {
 }
 
 thread_local! {
+    static CHOICES:OnceCell<SharedMenu>=const{OnceCell::new()};
     static OUTPUT:OnceCell<UnboundedSender<Event>>=const{OnceCell::new()};
+    static ALLOW_STEAM:Cell<bool>=const{Cell::new(false)};
     static VISIBLE:Cell<bool>=const{Cell::new(false)};
     static TASKBAR:Cell<u32>=const{Cell::new(0)};
 }
@@ -138,6 +161,8 @@ pub fn connect() -> Instance {
 fn connect_with_key(name: String) -> Instance {
     let (events, input) = mpsc::unbounded();
     let (ready, result) = sync_channel(1);
+    let choices = SharedMenu::default();
+    let for_icon = choices.clone();
     let worker = thread::Builder::new()
         .name("gj-notification".into())
         .spawn(move || {
@@ -178,6 +203,9 @@ fn connect_with_key(name: String) -> Instance {
                 OUTPUT.with(|o| {
                     let _ = o.set(events);
                 });
+                CHOICES.with(|o| {
+                    let _ = o.set(for_icon);
+                });
                 TASKBAR.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
                 // Top-level and hidden, so Explorer's TaskbarCreated broadcast reaches us.
                 let hwnd = CreateWindowExW(
@@ -217,6 +245,7 @@ fn connect_with_key(name: String) -> Instance {
         Ok(hwnd) => Instance::Primary(
             Bridge {
                 hwnd,
+                choices,
                 thread: Some(worker),
             },
             input,
@@ -284,6 +313,89 @@ fn remove(hwnd: HWND) {
         }
     }
 }
+fn shortcut(command: i32) -> Option<Event> {
+    match command {
+        1 => Some(Event::Restore),
+        2 => Some(Event::Exit),
+        3 => Some(Event::Recent),
+        4 => Some(Event::Favorites),
+        5 => Some(Event::Downloads),
+        6 => Some(Event::Accounts),
+        7 if ALLOW_STEAM.get() => Some(Event::Steam),
+        8 => Some(Event::Settings),
+        _ => None,
+    }
+}
+#[derive(Clone, Default)]
+pub(crate) struct Shortcuts {
+    pub(crate) recent: Vec<(String, Event)>,
+    pub(crate) favorites: Vec<(String, Event)>,
+    pub(crate) accounts: Vec<(String, Event)>,
+}
+type SharedMenu = std::sync::Arc<std::sync::Mutex<Shortcuts>>;
+fn menu_label(value: &str) -> String {
+    let mut chars = value.chars().filter(|&ch| crate::i18n::label_char(ch));
+    let mut name = chars
+        .by_ref()
+        .take(62)
+        .collect::<String>()
+        .replace('&', "&&");
+    if chars.next().is_some() {
+        name.push('…')
+    }
+    if name.trim().is_empty() {
+        return "(…)".to_owned();
+    }
+    name
+}
+const FIRST_DYNAMIC: usize = 64;
+fn selected(command: i32, actions: &[Event]) -> Option<Event> {
+    shortcut(command).or_else(|| {
+        let slot = usize::try_from(command).ok()?.checked_sub(FIRST_DYNAMIC)?;
+        actions.get(slot).copied()
+    })
+}
+/// The parent owns attached popups. Drop unattached handles if building a branch fails.
+fn branch(
+    parent: HMENU,
+    caption: &str,
+    entries: &[(String, Event)],
+    more: (&str, usize),
+    actions: &mut Vec<Event>,
+) {
+    // SAFETY: this helper is used only while composing our own Win32 menu on the icon thread.
+    unsafe {
+        let child = if entries.is_empty() {
+            null_mut()
+        } else {
+            CreatePopupMenu()
+        };
+        if child.is_null() {
+            AppendMenuW(parent, MF_STRING, more.1, wide(caption).as_ptr());
+            return;
+        }
+        let start = actions.len();
+        for (text, action) in entries {
+            if AppendMenuW(
+                child,
+                MF_STRING,
+                FIRST_DYNAMIC + actions.len(),
+                wide(&menu_label(text)).as_ptr(),
+            ) != 0
+            {
+                actions.push(*action);
+            }
+        }
+        AppendMenuW(child, MF_SEPARATOR, 0, null());
+        AppendMenuW(child, MF_STRING, more.1, wide(more.0).as_ptr());
+        if AppendMenuW(parent, MF_POPUP, child as usize, wide(caption).as_ptr()) == 0 {
+            actions.truncate(start);
+            DestroyMenu(child);
+            AppendMenuW(parent, MF_STRING, more.1, wide(caption).as_ptr());
+        }
+    }
+}
+
 fn menu(hwnd: HWND, wp: WPARAM) {
     let mut point = POINT {
         x: wp as i16 as i32,
@@ -306,6 +418,64 @@ fn menu(hwnd: HWND, wp: WPARAM) {
             wide(crate::tr!("Открыть GameJetty", "Open GameJetty")).as_ptr(),
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let shortcuts = CHOICES.with(|slot| {
+            slot.get()
+                .and_then(|store| store.lock().ok().map(|value| value.clone()))
+                .unwrap_or_default()
+        });
+        let mut actions = Vec::new();
+        branch(
+            menu,
+            crate::tr!("Недавние игры", "Recent games"),
+            &shortcuts.recent,
+            (
+                crate::tr!("Карточка последней игры", "Most recent game details"),
+                3,
+            ),
+            &mut actions,
+        );
+        branch(
+            menu,
+            crate::tr!("Избранное", "Favorites"),
+            &shortcuts.favorites,
+            (crate::tr!("Всё избранное", "All favorites"), 4),
+            &mut actions,
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            5,
+            wide(crate::tr!("Загрузки", "Downloads")).as_ptr(),
+        );
+        let accounts = crate::tr!("Аккаунты", "Accounts");
+        let switch = if shortcuts.accounts.is_empty() {
+            accounts
+        } else {
+            crate::tr!("Сменить аккаунт", "Switch account")
+        };
+        branch(
+            menu,
+            switch,
+            &shortcuts.accounts,
+            (accounts, 6),
+            &mut actions,
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            8,
+            wide(crate::tr!("Настройки", "Settings")).as_ptr(),
+        );
+
+        if ALLOW_STEAM.get() {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                7,
+                wide(crate::tr!("Открыть Steam", "Open Steam")).as_ptr(),
+            );
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(
             menu,
             MF_STRING,
@@ -324,16 +494,15 @@ fn menu(hwnd: HWND, wp: WPARAM) {
         );
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
-        match command {
-            1 => send(Event::Restore),
-            2 => send(Event::Exit),
-            _ => {}
+        if let Some(action) = selected(command, &actions) {
+            send(action)
         }
     }
 }
 
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        STEAM_ON => ALLOW_STEAM.set(wp != 0),
         PLACE => return isize::from(place(hwnd)),
         REMOVE => remove(hwnd),
         WAKE => send(Event::Restore),
@@ -418,6 +587,68 @@ mod tests {
         assert!(matches!(second, Instance::Activated));
     }
 
+    #[test]
+    fn tray_commands_include_only_explicit_actions() {
+        assert_eq!(shortcut(0), None);
+        assert_eq!(shortcut(3), Some(Event::Recent));
+        assert_eq!(shortcut(4), Some(Event::Favorites));
+        assert_eq!(shortcut(7), None);
+        ALLOW_STEAM.set(true);
+        assert_eq!(shortcut(7), Some(Event::Steam));
+        ALLOW_STEAM.set(false);
+        assert_eq!(shortcut(8), Some(Event::Settings));
+        assert_eq!(shortcut(9), None);
+    }
+    #[test]
+    fn dynamic_commands_use_the_exact_menu_snapshot() {
+        let mut actions = vec![];
+        assert_eq!(menu_label("A&B\tC\n\u{202e}"), "A&&BC");
+        assert_eq!(menu_label(" \r"), "(…)");
+        assert_eq!(menu_label(&"z".repeat(80)).chars().count(), 63);
+        // SAFETY: this test creates a private menu, never shows it and destroys its own handles.
+        unsafe {
+            let parent = CreatePopupMenu();
+            assert!(!parent.is_null());
+            let games = vec![
+                ("First".into(), Event::Game(111, Some(12))),
+                ("Second".into(), Event::Game(222, None)),
+            ];
+            branch(parent, "Recent", &games, ("More", 3), &mut actions);
+            branch(
+                parent,
+                "Accounts",
+                &[("Name".into(), Event::Profile(70))],
+                ("More", 6),
+                &mut actions,
+            );
+            branch(parent, "Favorites", &[], ("More", 4), &mut actions);
+            assert_eq!(GetMenuItemCount(parent), 3);
+            let sub = GetSubMenu(parent, 0);
+            assert!(!sub.is_null());
+            assert_eq!(GetMenuItemCount(sub), 4);
+            for (i, entry) in games.iter().enumerate() {
+                assert_eq!(
+                    selected(GetMenuItemID(sub, i as i32) as i32, &actions),
+                    Some(entry.1)
+                );
+            }
+            assert_eq!(
+                selected(GetMenuItemID(sub, 3) as i32, &actions),
+                Some(Event::Recent)
+            );
+            assert_eq!(
+                selected(GetMenuItemID(GetSubMenu(parent, 1), 0) as i32, &actions),
+                Some(Event::Profile(70))
+            );
+            assert_eq!(
+                selected(GetMenuItemID(parent, 2) as i32, &actions),
+                Some(Event::Favorites)
+            );
+            assert_eq!(selected(-1, &actions), None);
+            assert_eq!(selected(FIRST_DYNAMIC as i32 + 3, &actions), None);
+            assert_ne!(DestroyMenu(parent), 0);
+        }
+    }
     fn registered(bridge: &Bridge) -> bool {
         // SAFETY: this test queries only our own hidden window and icon.
         unsafe {

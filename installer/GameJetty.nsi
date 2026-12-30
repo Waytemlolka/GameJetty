@@ -100,8 +100,9 @@ FunctionEnd
     !insertmacro ${ACTION} 7 "$INSTDIR" "OFL.txt"
     !insertmacro ${ACTION} 8 "$INSTDIR" "COPYRIGHT-library.html"
     ; Keep the recorded uninstaller available if shortcut removal fails.
-    !insertmacro ${ACTION} 9 "${MENU}" "GameJetty.lnk"
-    !insertmacro ${ACTION} 10 "$INSTDIR" "Uninstall.exe"
+    !insertmacro ${ACTION} 9 "$INSTDIR" "README.ru.md"
+    !insertmacro ${ACTION} 10 "${MENU}" "GameJetty.lnk"
+    !insertmacro ${ACTION} 11 "$INSTDIR" "Uninstall.exe"
 !macroend
 
 ; A same-directory rename preserves the identity recorded by Identify.
@@ -114,6 +115,7 @@ FunctionEnd
 !insertmacro Each Receipts
 
 Var Upgrading
+Var Registering
 Var InspectPath
 Var FileId
 Var DirectoryHandle
@@ -311,7 +313,7 @@ FunctionEnd
 !macroend
 
 !macro Extract i dir name
-    !if ${i} <= 8
+    !if ${i} <= 9
         File "/oname=.gj-new-${name}" "${PAYLOAD}\${name}"
     !endif
 !macroend
@@ -400,6 +402,7 @@ Section "GameJetty"
     !insertmacro Preflight ""
     StrCpy $Staged 0
     StrCpy $Completed 0
+    StrCpy $Registering 0
     SetOutPath "$INSTDIR"
     !insertmacro Each Extract
     WriteUninstaller "$INSTDIR\.gj-new-Uninstall.exe"
@@ -410,13 +413,18 @@ Section "GameJetty"
     !insertmacro Each Backup
     !insertmacro Each Commit
     StrCpy $ReleaseVersion "${VERSION}"
+    StrCpy $Registering 1
     Call Register
+    !ifdef TESTID
+        ; Simulate a failure after registration only inside the isolated QA build.
+        IfFileExists "${TESTROOT}\fail-after-register" rollback
+    !endif
     IfErrors rollback
     !insertmacro Each DiscardBackup
     Goto success
 rollback:
     !insertmacro Each Restore
-    ${If} $Completed = 10
+    ${If} $Registering = 1
         ${If} $Upgrading = 1
             !insertmacro Each RestoreReceipt
             StrCpy $ReleaseVersion $OldVersion
@@ -432,6 +440,14 @@ SectionEnd
 Section "Uninstall"
     !insertmacro Preflight "un."
     !insertmacro Each Remove
+    !ifndef TESTID
+        ; The uninstall receipt only covers this exact installation.
+        ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "GameJetty"
+        ${If} $0 == '"$INSTDIR\GameJetty.exe" --login'
+        ${OrIf} $0 == '"$INSTDIR\GameJetty.exe" --login-tray'
+            DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "GameJetty"
+        ${EndIf}
+    !endif
     !insertmacro ClearRegistration
     System::Call 'kernel32::CloseHandle(p $RootHandle)'
     SetOutPath "${HOME}"

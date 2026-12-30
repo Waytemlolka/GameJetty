@@ -1,5 +1,5 @@
-//! Only direct, regular GameJetty documents. Erasure additionally checks Windows'
-//! Local AppData folder, pins directories and validates the whole requested set.
+//! Open regular GameJetty documents on local volumes only. Pin every directory
+//! before descending, including when creating a missing folder for the first run.
 use crate::{friend_code, licenses::Report, organization::Organization, settings::Settings};
 use std::{
     fs::{self, File, OpenOptions},
@@ -60,10 +60,7 @@ pub(crate) fn local_volume(path: &Path) -> bool {
     matches!(unsafe { GetDriveTypeW(volume.as_ptr()) }, 2 | 3 | 6)
 }
 
-fn pin(dir: &Path) -> io::Result<File> {
-    if !local_volume(dir) {
-        return Err(invalid());
-    }
+fn pin_directory(dir: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -74,6 +71,35 @@ fn pin(dir: &Path) -> io::Result<File> {
         return Err(invalid());
     }
     Ok(file)
+}
+
+fn pin(dir: &Path) -> io::Result<Vec<File>> {
+    pin_tree(dir, false)
+}
+
+// A regular last component alone does not exclude a junction higher up. Keep
+// each handle alive without FILE_SHARE_DELETE until the document I/O is done.
+fn pin_tree(dir: &Path, create: bool) -> io::Result<Vec<File>> {
+    if !local_volume(dir) {
+        return Err(invalid());
+    }
+    let parents = dir.ancestors().collect::<Vec<_>>();
+    let mut locks = Vec::with_capacity(parents.len());
+    for parent in parents.into_iter().rev() {
+        let handle = match pin_directory(parent) {
+            Err(e) if create && !locks.is_empty() && e.kind() == io::ErrorKind::NotFound => {
+                if let Err(e) = fs::create_dir(parent)
+                    && e.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(e);
+                }
+                pin_directory(parent)?
+            }
+            result => result?,
+        };
+        locks.push(handle);
+    }
+    Ok(locks)
 }
 
 fn document(path: &Path, erase: bool) -> io::Result<File> {
@@ -138,18 +164,22 @@ fn mark_deleted(file: &File) -> io::Result<()> {
 }
 
 pub(crate) fn save(path: &Path, data: &impl serde::Serialize) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|dir| local_volume(dir))
-        .ok_or_else(invalid)?;
-    let bytes = serde_json::to_vec_pretty(data)?;
+    save_bytes(path, &serde_json::to_vec_pretty(data)?, None)
+}
+
+type Validator = fn(&[u8]) -> io::Result<()>;
+fn save_bytes(path: &Path, bytes: &[u8], check: Option<Validator>) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(invalid)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(invalid());
     }
-    fs::create_dir_all(dir)?;
-    let _dir = pin(dir)?;
+    let _dir = pin_tree(dir, true)?;
     match document(path, false) {
-        Ok(_) => (),
+        Ok(existing) => {
+            if let Some(check) = check {
+                check(&self::bytes(&existing)?)?;
+            }
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
@@ -161,13 +191,72 @@ pub(crate) fn save(path: &Path, data: &impl serde::Serialize) -> io::Result<()> 
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .open(&tmp)?;
     let result = file
-        .write_all(&bytes)
+        .write_all(bytes)
         .and_then(|_| file.sync_all())
         .and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = mark_deleted(&file);
     }
     result
+}
+
+pub(crate) fn backup_path(path: &Path) -> bool {
+    local_volume(path)
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gjbackup"))
+        && path.components().all(|c| match c {
+            std::path::Component::Normal(v) => v
+                .to_str()
+                .is_some_and(|n| !n.contains(':') && !n.ends_with(['.', ' '])),
+            _ => true,
+        })
+}
+pub(crate) fn save_backup(path: &Path, bytes: &[u8], check: Validator) -> io::Result<()> {
+    if !backup_path(path) {
+        return Err(invalid());
+    }
+    let _parent = pin(path.parent().ok_or_else(invalid)?)?;
+    save_bytes(path, bytes, Some(check))
+}
+
+pub(crate) fn artwork_files(dir: &Path) -> io::Result<Vec<(u32, crate::decoration::Slot)>> {
+    let _dir = pin(dir)?;
+    let mut ids = Vec::new();
+    for file in fs::read_dir(dir)? {
+        let file = file?;
+        if let Some(pair) = file
+            .file_name()
+            .to_str()
+            .and_then(crate::decoration::Slot::parse)
+            && file.file_type()?.is_file()
+        {
+            ids.push(pair);
+        }
+    }
+    Ok(ids)
+}
+
+pub(crate) fn edit_art(path: &Path, data: Option<&[u8]>) -> io::Result<()> {
+    use crate::decoration::{Slot, validate};
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(Slot::parse)
+        .is_none()
+    {
+        return Err(invalid());
+    }
+    if let Some(bytes) = data {
+        validate(bytes)?;
+        save_bytes(path, bytes, Some(validate))
+    } else {
+        let _dir = pin(path.parent().ok_or_else(invalid)?)?;
+        let file = document(path, true)?;
+        validate(&bytes(&file)?)?;
+        mark_deleted(&file)
+    }
 }
 
 pub(crate) fn report_ids(dir: &Path) -> io::Result<Vec<u64>> {
@@ -213,13 +302,6 @@ fn erase_under(base: &Path, settings: &Path, scope: Scope) -> io::Result<()> {
     if settings != dir.join("settings.json") || !local_volume(base) {
         return Err(invalid());
     }
-    let _parents = base
-        .ancestors()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .map(pin)
-        .collect::<io::Result<Vec<_>>>()?;
     let _dir = match pin(&dir) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -251,6 +333,9 @@ fn erase_under(base: &Path, settings: &Path, scope: Scope) -> io::Result<()> {
                 let _: Organization = serde_json::from_slice(buf)?;
                 Ok(())
             })?;
+            for (id, slot) in artwork_files(&dir)? {
+                include(slot.path(&dir, id), crate::decoration::validate)?;
+            }
             report_ids(&dir)?
         }
         Scope::Profile(id) if friend_code(id).is_some() => vec![id],
@@ -307,6 +392,7 @@ mod tests {
             s.preferred.extend([(10, A), (20, B)]);
             s.save(&self.path("settings.json")).unwrap();
             let o = Organization {
+                external: Default::default(),
                 favorites: [10, 20].into(),
                 collections: vec![Collection::new("Вместе", [10, 20])],
             };
@@ -349,6 +435,40 @@ mod tests {
         }
     }
     #[test]
+    fn protected_ancestor_blocks_reads_writes_and_directory_creation() {
+        let f = Fixture::new();
+        let data = f.path("settings.json");
+        Settings::default().save(&data).unwrap();
+        let new_doc = f.path("other/backup.json");
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&f.0)
+            .unwrap();
+        assert!(read(&data).is_err());
+        assert!(save(&data, &false).is_err());
+        assert!(save(&new_doc, &false).is_err());
+        drop(lock);
+        assert!(Settings::load(&data).is_ok());
+        assert!(!f.path("other").exists());
+        save(&new_doc, &true).unwrap();
+        assert_eq!(read(&new_doc).unwrap(), b"true");
+    }
+    #[test]
+    fn protected_labels_cannot_change_text_direction_or_rows() {
+        let f = Fixture::new();
+        let data = f.path("settings.json");
+        for bad in ["L\nR", "x\u{202e}exe", "abc\u{2067}def", "a\u{2028}b"] {
+            let mut s = Settings::default();
+            s.aliases.insert(A, bad.to_owned());
+            s.save(&data).unwrap();
+            assert!(Settings::load(&data).unwrap().aliases.is_empty());
+            assert!(!Organization::default().can_name(bad, None));
+        }
+        assert!(Organization::default().can_name("Друзья 🧑‍🚀", None));
+    }
+    #[test]
     fn forgetting_one_profile_preserves_shared_games_and_other_accounts() {
         let f = Fixture::new();
         f.setup();
@@ -364,6 +484,31 @@ mod tests {
         let o = Organization::load(&f.path("library.json")).unwrap();
         assert_eq!(o.favorites, [10, 20].into());
         assert_eq!(o.collections[0].games, o.favorites);
+    }
+    #[test]
+    fn full_cleanup_validates_custom_art_and_leaves_originals_behind() {
+        let f = Fixture::new();
+        f.setup();
+        let other = f.path("cover-15.gjart");
+        fs::write(&other, b"unrelated").unwrap();
+        assert!(f.erase(Scope::All).is_err());
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+        assert!(f.path("settings.json").is_file());
+        fs::remove_file(other).unwrap();
+        let mut data = b"GJART1\r\n".to_vec();
+        let small = image::RgbImage::new(600, 900);
+        image::codecs::jpeg::JpegEncoder::new(&mut data)
+            .encode_image(&small)
+            .unwrap();
+        let path = f.path("cover-20.gjart");
+        edit_art(&path, Some(&data)).unwrap();
+        let original = f.path("poster.jpg");
+        fs::write(&original, &data[8..]).unwrap();
+        f.erase(Scope::Profile(A)).unwrap();
+        assert!(path.exists());
+        f.erase(Scope::All).unwrap();
+        assert!(!path.exists());
+        assert!(original.is_file());
     }
     #[test]
     fn reset_validates_root_and_only_touches_project_files() {

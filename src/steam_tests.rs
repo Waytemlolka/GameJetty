@@ -201,6 +201,13 @@ fn local_audit() {
         })
         .sum();
     println!("image_bytes_upper_bound={embedded_bytes}");
+    println!("local_avatars={}", a.info.avatars.len());
+    assert!(
+        a.info
+            .avatars
+            .keys()
+            .all(|id| a.info.profiles.iter().any(|p| p.id == *id))
+    );
     assert_eq!(
         a.games
             .iter()
@@ -248,6 +255,35 @@ fn local_audit() {
             .filter_map(|(&id, v)| (!v.hidden && (v.own || v.family > 0)).then_some(id))
             .collect::<std::collections::BTreeSet<_>>();
         assert!(visible_ids == expected);
+        for mode in [Filter::Personal, Filter::Family] {
+            db.refine(mode);
+            let filtered = db
+                .ids("")
+                .into_iter()
+                .map(|idx| db.games[idx].id)
+                .collect::<std::collections::BTreeSet<_>>();
+            let wanted = r
+                .games
+                .iter()
+                .filter_map(|(&id, v)| {
+                    (!v.hidden
+                        && if mode == Filter::Personal {
+                            v.own
+                        } else {
+                            v.family > 0
+                        })
+                    .then_some(id)
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert!(filtered == wanted, "wrong licenses in section");
+            db.refine(Filter::Missing);
+            assert!(
+                db.ids("")
+                    .iter()
+                    .all(|&idx| !db.games[idx].installed && wanted.contains(&db.games[idx].id))
+            );
+            db.refine(Filter::All);
+        }
         assert!(visible_ids.is_disjoint(&r.local_only));
         assert_eq!(db.count(db.filter), visible_ids.len());
         if let Some(check) = a.info.checks.get(&profile.id) {
@@ -771,6 +807,7 @@ fn local_mode_drops_all_steam_commands_and_redacts_messages() {
     let _ = app.update(Msg::LocalOnly(true));
     for action in [
         Msg::Import(id),
+        Msg::SwitchAccount(id),
         Msg::Play(42, id),
         Msg::Install(99, id),
         Msg::Uninstall(42),
@@ -779,9 +816,14 @@ fn local_mode_drops_all_steam_commands_and_redacts_messages() {
         let _ = app.update(action);
         assert!(app.launch.is_none());
         assert!(!app.local.as_ref().unwrap().importing);
-        assert_eq!(app.panel, Panel::Privacy);
+        assert_eq!(app.panel, Panel::SteamOptions);
+        assert!(app.local_only());
     }
     assert_eq!(app.tray_after(Some(id)).units(), 0);
+    app.inspect();
+    let _ = app.update(Msg::SwitchAccount(id));
+    assert_eq!(app.panel, Panel::Privacy);
+    assert!(app.launch.is_none());
     for msg in [
         Msg::Draft("private name".into()),
         Msg::Search("private search".into()),
@@ -823,6 +865,8 @@ fn erasure_needs_matching_confirmation_and_idle_local_library() {
 fn damaged_settings_fail_closed_before_discovery_or_dispatch() {
     use crate::{App, Msg};
     let f = Fixture::new();
+    let library = r#"{"favorites":[570],"collections":[{"name":"Private group","games":[570]}]}"#;
+    f.put("GameJetty/library.json", library);
     for invalid in [r#"{"hidden":["bad"]}"#, r#"{"new_format":true}"#, "{"] {
         f.put("GameJetty/settings.json", invalid);
         let file = f.0.join("GameJetty/settings.json");
@@ -831,7 +875,14 @@ fn damaged_settings_fail_closed_before_discovery_or_dispatch() {
         assert!(app.save_error && app.local_only());
         assert_eq!(app.update(Msg::Refresh).units(), 0);
         assert!(app.db.games.is_empty());
+        assert!(app.db.org.favorites.is_empty() && app.db.org.collections.is_empty());
+        assert!(app.library_file.is_none());
+        assert!(!app.can_manage_external());
         assert_eq!(fs::read_to_string(&file).unwrap(), invalid);
+        assert_eq!(
+            fs::read_to_string(file.with_file_name("library.json")).unwrap(),
+            library
+        );
     }
 }
 

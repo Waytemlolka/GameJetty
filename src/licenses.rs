@@ -30,6 +30,8 @@ pub struct Report {
     pub local_only: BTreeSet<u32>,
     #[serde(skip)]
     pub waiting: usize,
+    #[serde(skip)]
+    pub waiting_ids: BTreeSet<u32>,
 }
 pub fn limited(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();

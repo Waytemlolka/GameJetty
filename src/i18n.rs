@@ -28,6 +28,14 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 thread_local! { static ENGLISH: AtomicBool = const { AtomicBool::new(false) }; }
 
+// Labels are single lines in the UI and in native menu items. Preserve
+// international characters and emoji while excluding explicit bidi controls.
+pub(crate) fn label_char(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 pub fn select(language: Language) {
     let en = language == Language::English;
     #[cfg(not(test))]

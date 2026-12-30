@@ -17,6 +17,14 @@ impl App {
         }
     }
 
+    pub(crate) fn steam_controls_page(&self) -> Panel {
+        if self.local.as_ref().is_some_and(|l| l.inspect) || self.save_error && self.file.is_none()
+        {
+            Panel::Privacy
+        } else {
+            Panel::SteamOptions
+        }
+    }
     pub(crate) fn local_only(&self) -> bool {
         self.prefs.local_only || self.local.as_ref().is_some_and(|l| l.inspect)
     }
@@ -64,7 +72,9 @@ impl App {
                 "Check the permissions for your GameJetty files and restart the app."
             ));
         }
-        if local.importing
+        if self.changing_art.is_some()
+            || self.backup_running()
+            || local.importing
             || local.scanning
             || self.launch.is_some()
             || !self.downloads.waiting.is_empty()
@@ -123,6 +133,7 @@ impl App {
     pub(crate) fn clear_profile(&mut self, id: u64) {
         let Some(local) = &mut self.local else { return };
         self.prefs.forget(id);
+        self.changes.forget(id);
         local.info.reports.remove(&id);
         local.info.archives.remove(&id);
         local.info.damaged.remove(&id);
@@ -139,7 +150,7 @@ impl App {
             }
             self.db
                 .games
-                .retain(|game| game.installed || !game.access.is_empty());
+                .retain(|game| game.external || game.installed || !game.access.is_empty());
             self.selected = 0;
             self.art.clear();
             self.motion.reset();

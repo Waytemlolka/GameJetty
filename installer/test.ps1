@@ -32,7 +32,7 @@ $other=Join-Path $app 'private.txt'
 $blocked=Join-Path $app 'README.md'
 $backup=Join-Path $testRoot 'backup.dat'
 $fake=Join-Path $testRoot 'wrong'
-$manifest='GameJetty.exe','README.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt','Geist-OFL.txt','OFL.txt','COPYRIGHT-library.html'
+$manifest='GameJetty.exe','README.md','README.ru.md','PRIVACY.md','SECURITY.md','THIRD-PARTY-NOTICES.txt','Geist-OFL.txt','OFL.txt','COPYRIGHT-library.html'
 if((Test-Path -LiteralPath $testRoot) -or (Test-Path -LiteralPath $key)){throw 'Unexpected QA collision'}
 $null=New-Item -ItemType Directory -Path $testRoot
 Set-Content -LiteralPath $marker -Value $tag
@@ -141,8 +141,20 @@ try {
     if((Get-Content -LiteralPath $blocked -Raw).Trim() -ne 'unowned' -or (Test-Path -LiteralPath $key)){throw 'Foreign file replaced'}
     Remove-GJFixtureEntry $blocked
 
+    # A late error on a clean install must remove the new receipt as well as payloads.
+    $later=Join-Path $testRoot 'fail-after-register'
+    Set-Content -LiteralPath $later -Value $tag
+    Invoke-GJInstaller $after -ExpectFailure
+    if((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $link) -or
+       (Get-ChildItem -LiteralPath $app -Force)){throw 'Failed install left application files or registration'}
+    Remove-GJFixtureEntry $later
+
     Invoke-GJInstaller $before
     Assert-GJInstall $old $previousVersion
+    Set-Content -LiteralPath $later -Value $tag
+    Invoke-GJInstaller $after -ExpectFailure
+    Assert-GJInstall $old $previousVersion
+    Remove-GJFixtureEntry $later
     Set-Content -LiteralPath $other -Value 'retain'
     $lock=[IO.File]::Open($exe,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {Invoke-GJInstaller $after -ExpectFailure} finally {$lock.Dispose()}
@@ -177,7 +189,7 @@ try {
     if($CheckApp){Test-GJFirstStart}
     Invoke-GJInstaller $uninstall
     if((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $link)){throw 'Fresh uninstall left files'}
-    "PASS | isolated NSIS $previousVersion -> $Version | 8 payload hashes, shortcut, uninstall record, reinstall, uninstall, data retention, mutex, path override, lock, junction, hard link, substitution"
+    "PASS | isolated NSIS $previousVersion -> $Version | $($manifest.Count) payload hashes, clean and upgrade rollback, shortcut, uninstall record, reinstall, uninstall, data retention, mutex, path override, lock, junction, hard link, substitution"
 } catch {
     Write-Warning "Inspect test fixture $testRoot and $key"
     throw

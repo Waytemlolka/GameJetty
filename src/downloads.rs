@@ -24,7 +24,7 @@ const UNCONFIRMED: &str = "Steam не подтвердил действие";
 const UNKNOWN: &str = "Нет данных Steam";
 const INTERRUPTED: &str = "Операция прервана";
 const WATCH_ERROR: &str = "Не удалось включить наблюдение за загрузками.";
-const FAILED: &str = "Нет ответа Steam. Проверьте очередь. Если действие не началось, выберите «Через Steam» в основных настройках.";
+const FAILED: &str = "Нет ответа Steam. Проверьте очередь. Если действие не началось, выберите «Через Steam» в настройках GameJetty в разделе Steam.";
 
 pub(crate) fn message(status: &'static str) -> &'static str {
     match status {
@@ -36,7 +36,7 @@ pub(crate) fn message(status: &'static str) -> &'static str {
         WATCH_ERROR => crate::tr!(WATCH_ERROR, "Couldn’t start monitoring downloads."),
         FAILED => crate::tr!(
             FAILED,
-            "No response from Steam. Check the queue. If the operation hasn’t started, select “Via Steam” in General settings."
+            "No response from Steam. Check the queue. If the operation hasn’t started, select “Via Steam” in Settings → Steam."
         ),
         _ => crate::launch::message(status),
     }
@@ -49,8 +49,54 @@ pub(crate) struct Pending {
     pub tray_user: Option<u64>,
     since: Instant,
 }
+/// Only a confirmed GameJetty launch can arm the one-shot exit action.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExitWatch {
+    app: u32,
+    user: u64,
+    since: Instant,
+}
+impl ExitWatch {
+    pub fn new(app: u32, user: u64) -> Self {
+        Self {
+            app,
+            user,
+            since: Instant::now(),
+        }
+    }
+    fn decision(
+        self,
+        same_user: bool,
+        playing: bool,
+        different_game: bool,
+        visible: bool,
+        elapsed: Duration,
+    ) -> Option<bool> {
+        if !same_user || different_game || (playing && visible && elapsed >= Duration::from_secs(3))
+        {
+            Some(false)
+        } else if playing {
+            None
+        } else {
+            Some(true)
+        }
+    }
+    fn check(self) -> Option<bool> {
+        let foreground = crate::activity::running_app();
+        let same = crate::steam::active_user() == Some(self.user);
+        let playing = foreground == self.app || crate::activity::launched(self.app);
+        self.decision(
+            same,
+            playing,
+            foreground != 0 && foreground != self.app,
+            playing && crate::launch::tray::visible(),
+            self.since.elapsed(),
+        )
+    }
+}
 #[derive(Default)]
 pub(crate) struct Downloads {
+    pub exit_watch: Option<ExitWatch>,
     pub items: Vec<Transfer>,
     pub waiting: BTreeMap<u32, Pending>,
     pub recent: Vec<(u32, &'static str)>,
@@ -65,6 +111,7 @@ struct Watch {
     roots: Vec<PathBuf>,
     watch: bool,
     launches: bool,
+    exit: Option<ExitWatch>,
 }
 
 impl Downloads {
@@ -199,6 +246,7 @@ impl App {
             roots: local.info.folders.clone(),
             watch: self.needs_download_watch(),
             launches: self.window.is_some(),
+            exit: self.downloads.exit_watch,
         };
         if let Some(worker) = &self.downloads.worker
             && worker.send(watch.clone()).is_ok()
@@ -228,14 +276,14 @@ impl App {
                     }
                     monitor.poll(&config.roots);
                     if iced::futures::executor::block_on(
-                        output.send((Arc::new(monitor.clone()), started)),
+                        output.send(Msg::Transfers(Arc::new(monitor.clone()), started)),
                     )
                     .is_err()
                     {
                         break;
                     }
                     let idle = !config.watch && monitor.items.is_empty();
-                    if idle && !config.launches {
+                    if idle && !config.launches && config.exit.is_none() {
                         let Ok(update) = receive.recv() else { break };
                         config = update;
                         continue;
@@ -252,12 +300,26 @@ impl App {
                         match receive.recv_timeout(Duration::from_millis(delay)) {
                             Ok(update) => config = update,
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                            Err(mpsc::RecvTimeoutError::Timeout)
-                                if idle && crate::activity::running_app() == running =>
-                            {
-                                continue;
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if let Some(w) = config.exit
+                                    && let Some(hide) = w.check()
+                                {
+                                    config.exit = None;
+                                    if iced::futures::executor::block_on(
+                                        output.send(Msg::GameEnded(w, hide)),
+                                    )
+                                    .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                                if idle
+                                    && (config.launches || config.exit.is_some())
+                                    && crate::activity::running_app() == running
+                                {
+                                    continue;
+                                }
                             }
-                            Err(mpsc::RecvTimeoutError::Timeout) => (),
                         }
                         break;
                     }
@@ -268,7 +330,20 @@ impl App {
             return Task::none();
         }
         self.downloads.worker = Some(send);
-        Task::run(input, |(monitor, launch)| Msg::Transfers(monitor, launch))
+        Task::run(input, |msg| msg)
+    }
+
+    pub(crate) fn exit_observed(&mut self, watch: ExitWatch, hide: bool) -> Task<Msg> {
+        if self.downloads.exit_watch != Some(watch) {
+            return Task::none();
+        }
+        self.downloads.exit_watch = None;
+        let action = if hide && self.prefs.hides(crate::settings::HideSteam::Exit) {
+            self.tray_after(Some(watch.user))
+        } else {
+            Task::none()
+        };
+        Task::batch([action, self.wake_downloads()])
     }
 
     pub(crate) fn storage_sent(&mut self, id: u32, action: Action, quick: bool, user: Option<u64>) {
@@ -279,13 +354,14 @@ impl App {
                 action,
                 since: Instant::now(),
                 quick,
-                tray_user: user.filter(|_| self.prefs.steam_tray),
+                tray_user: user.filter(|_| self.prefs.hides(action.hide_event())),
             },
         );
         self.downloads.error = None;
     }
     pub(crate) fn can_refresh_downloads(&self) -> bool {
         self.launch.is_none()
+            && self.changing_art.is_none()
             && self.menu.is_none()
             && self.dropdown.is_none()
             && matches!(
@@ -300,22 +376,32 @@ impl App {
     ) -> Task<Msg> {
         // Only update play times. Preserve every panel, selected account and
         // game index, even while the user is entering a collection name.
+        let mut new_activity = false;
         if let Some((id, user)) = launch
             && self.profile(user).is_some()
             && !self.prefs.hidden.contains(&user)
         {
             self.db.record_launch(id);
+            new_activity = true;
         }
         for g in &mut self.db.games {
             if g.installed
                 && let Some(played) = monitor.played(g.id)
             {
+                new_activity |= played > g.played;
                 g.played = g.played.max(played);
             }
         }
         let safe = self.can_refresh_downloads();
         let d = &mut self.downloads;
         let before = (!d.waiting.is_empty(), !d.items.is_empty(), d.refresh_due);
+        let changed_jobs = self.window.is_none()
+            && (d
+                .items
+                .iter()
+                .map(|t| t.id)
+                .ne(monitor.items.iter().map(|t| t.id))
+                || !d.waiting.is_empty());
         let hide = d.reconcile(monitor, Instant::now());
         if d.refresh_due
             && safe
@@ -329,6 +415,9 @@ impl App {
             return Task::batch([self.tray_after(hide), self.update(Msg::Refresh)]);
         }
         let changed = before != (!d.waiting.is_empty(), !d.items.is_empty(), d.refresh_due);
+        if self.window.is_none() && (new_activity || changed_jobs || changed) {
+            self.refresh_tray();
+        }
         let tray = self.tray_after(hide);
         if changed {
             return Task::batch([tray, self.wake_downloads()]);
@@ -471,6 +560,21 @@ mod tests {
         app.prefs.steam_tray = false;
         app.storage_sent(10, Action::Install, true, Some(123));
         assert_eq!(app.downloads.reconcile(&monitor, Instant::now()), None);
+    }
+    #[test]
+    fn closing_a_game_respects_manual_windows_and_session_changes() {
+        let w = ExitWatch::new(1, 2);
+        let t = Duration::from_secs(4);
+        assert_eq!(w.decision(true, true, false, false, t), None);
+        assert_eq!(w.decision(true, true, false, true, t), Some(false));
+        assert_eq!(w.decision(true, false, false, false, t), Some(true));
+        assert_eq!(w.decision(false, false, false, false, t), Some(false));
+        assert_eq!(w.decision(true, false, true, false, t), Some(false));
+        let mut a = App::default();
+        a.downloads.exit_watch = Some(w);
+        a.keep_steam_open();
+        assert!(a.downloads.exit_watch.is_none());
+        assert_eq!(a.exit_observed(w, true).units(), 0);
     }
     #[test]
     fn uninstall_hides_only_after_manifest_is_really_gone() {

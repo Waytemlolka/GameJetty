@@ -148,6 +148,48 @@ pub fn install(window: &dyn iced::window::Window) -> bool {
     }
 }
 
+/// Only navigate a local directory via Explorer. Do not execute a shell verb
+/// or treat paths from Steam as command lines.
+pub fn reveal(path: &std::path::Path) -> bool {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+    };
+    if !crate::storage::local_volume(path)
+        || path
+            .ancestors()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .any(|parent| {
+                std::fs::symlink_metadata(parent)
+                    .map_or(true, |m| !m.is_dir() || m.file_attributes() & 0x400 != 0)
+            })
+    {
+        return false;
+    }
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the UTF-16 buffer is live until ILCreateFromPathW returns.
+    // Balance COM initialization and dispose the returned PIDL exactly once.
+    unsafe {
+        let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        if hr < 0 && hr != windows_sys::Win32::Foundation::RPC_E_CHANGED_MODE {
+            return false;
+        }
+        let pidl = ILCreateFromPathW(path.as_ptr());
+        let opened =
+            !pidl.is_null() && SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0) >= 0;
+        if !pidl.is_null() {
+            ILFree(pidl);
+        }
+        if hr >= 0 {
+            CoUninitialize();
+        }
+        opened
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

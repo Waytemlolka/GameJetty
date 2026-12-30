@@ -1,5 +1,5 @@
 //! Launch choices are keyed by identity, not by the visible order of rows.
-use crate::{App, library::Filter, licenses::Access};
+use crate::{App, library::Filter, licenses::Access, settings::AccountMode};
 
 impl App {
     /// Pick from the accounts with a license, including Steam Family recipients.
@@ -8,7 +8,7 @@ impl App {
         let (Some(local), Some(game)) = (&self.local, self.db.games.get(i)) else {
             return Vec::new();
         };
-        if self.db.filter == Filter::Hidden || game.id == 0 {
+        if game.external || self.db.showing_hidden() || game.id == 0 {
             return Vec::new();
         }
         self.db
@@ -38,19 +38,37 @@ impl App {
             return users.first().map(|u| u.0);
         }
         let eligible = |id| users.iter().any(|u| u.0 == id);
-        if let Some(&saved) = self.prefs.preferred.get(&game.id) {
-            // Access may have lapsed or the account may have been hidden.
-            // Require a new explicit choice instead of silently changing saves.
-            return eligible(saved).then_some(saved);
-        }
-        if let Some(id) = self.local.as_ref()?.info.active
-            && eligible(id)
+        let mode = self.prefs.account_mode;
+        if mode == AccountMode::Remember {
+            if let Some(&saved) = self.prefs.preferred.get(&game.id) {
+                // A missing preference must not redirect to different save files.
+                return eligible(saved).then_some(saved);
+            }
+        } else if let Some((app, user)) = self.one_choice
+            && game.id == app
         {
-            return Some(id);
+            return eligible(user).then_some(user);
         }
-        match users {
-            [(id, _)] => Some(*id),
-            _ => None,
+        let current = self.local.as_ref()?.info.active.filter(|id| eligible(*id));
+        if let [(id, _)] = users {
+            return Some(*id);
+        }
+        match mode {
+            AccountMode::Remember | AccountMode::Active => current,
+            AccountMode::Ask => None,
+            AccountMode::Owned => {
+                let mut owners = users.iter().filter(|(_, a)| a.own).map(|p| p.0);
+                if let Some(user) = current
+                    && owners.clone().any(|u| u == user)
+                {
+                    return Some(user);
+                }
+                match (owners.next(), owners.next()) {
+                    (Some(user), None) => Some(user),
+                    (None, _) => current,
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -58,10 +76,46 @@ impl App {
         if !self.launch_users(i).iter().any(|u| u.0 == id) {
             return false;
         }
-        self.prefs.preferred.insert(self.db.games[i].id, id);
+        let app = self.db.games[i].id;
+        if self.prefs.account_mode == AccountMode::Remember {
+            self.prefs.preferred.insert(app, id);
+        } else {
+            self.one_choice = Some((app, id))
+        }
         true
     }
 
+    pub(crate) fn private_label(&self, id: u64) -> String {
+        let rank = self
+            .local
+            .as_ref()
+            .and_then(|l| l.info.profiles.iter().position(|p| p.id == id));
+        if let Some(index) = rank {
+            crate::tr_format!("Профиль {}", "Account {}", index + 1)
+        } else {
+            let rank = self
+                .saved_users()
+                .iter()
+                .position(|&user| user == id)
+                .unwrap_or(0)
+                + 1;
+            crate::tr_format!("Архив {}", "Archive {}", rank)
+        }
+    }
+    pub(crate) fn profile_name(&self, profile: &crate::steam::Profile) -> String {
+        if self.prefs.private {
+            self.private_label(profile.id)
+        } else {
+            self.prefs.name(profile).to_owned()
+        }
+    }
+    pub(crate) fn profile_hint(&self, id: u64) -> String {
+        if self.prefs.private {
+            self.private_label(id)
+        } else {
+            format!("•••• {:04}", id % 10000)
+        }
+    }
     pub(crate) fn user_label(&self, id: u64) -> String {
         let Some(local) = &self.local else {
             return crate::tr!("Профиль недоступен", "Profile unavailable").into();
@@ -70,6 +124,9 @@ impl App {
         let Some(profile) = visible().find(|p| p.id == id) else {
             return crate::tr!("Профиль недоступен", "Profile unavailable").into();
         };
+        if self.prefs.private {
+            return self.private_label(id);
+        }
         let name = self.prefs.name(profile);
         let key = name.trim().to_lowercase();
         let suffix = id % 10_000;
@@ -139,6 +196,37 @@ mod tests {
     }
 
     #[test]
+    fn account_modes_only_choose_eligible_profiles() {
+        use crate::{Msg, settings::AccountMode as Mode};
+        let mut app = fixture();
+        let id = app.db.games[0].id;
+        app.local.as_mut().unwrap().info.active = Some(B);
+        assert_eq!(app.selected_user(0), Some(B));
+        assert!(app.choose_user(0, A));
+        assert_eq!(app.selected_user(0), Some(A));
+        let _ = app.update(Msg::AccountMode(Mode::Active));
+        assert_eq!(app.selected_user(0), Some(B));
+        let _ = app.update(Msg::AccountMode(Mode::Owned));
+        assert_eq!(app.selected_user(0), Some(A));
+        let _ = app.update(Msg::AccountMode(Mode::Ask));
+        assert_eq!(app.selected_user(0), None);
+        assert!(!app.choose_user(0, C));
+        assert!(app.choose_user(0, B));
+        assert_eq!(app.selected_user(0), Some(B));
+        assert_eq!(app.prefs.preferred[&id], A);
+        app.db.games[0].installed = true;
+        let _ = app.update(Msg::Play(id, B));
+        assert!(app.launch.is_some());
+        assert_eq!(app.selected_user(0), None);
+        app.launch = None;
+        app.db.filter = Filter::Account(1);
+        assert_eq!(app.selected_user(0), Some(B));
+        app.prefs.hidden.insert(B);
+        assert_eq!(app.selected_user(0), None);
+        app.db.filter = Filter::All;
+        assert_eq!(app.selected_user(0), Some(A));
+    }
+    #[test]
     fn local_install_is_not_an_account_license() {
         let mut app = fixture();
         app.db.games.truncate(1);
@@ -173,6 +261,40 @@ mod tests {
         assert_eq!(app.db.count(Filter::Hidden), 1);
     }
     // Drop the returned tasks so these state tests never contact a live client.
+    #[test]
+    fn standalone_switch_requires_explicit_confirmation_and_no_game() {
+        use crate::{
+            Msg, Panel,
+            launch::{Action, Phase},
+        };
+        let mut a = fixture();
+        a.local.as_mut().unwrap().info.active = Some(A);
+        a.db.games.clear();
+        let _ = a.update(Msg::Show(Panel::Steam));
+        let _ = a.update(Msg::SwitchAccount(B));
+        assert!(
+            a.launch
+                .as_ref()
+                .is_some_and(|l| l.action == Action::Change && l.phase == Phase::Confirm)
+        );
+        let _ = a.view();
+        let _ = a.update(Msg::CancelPlay);
+        assert!(a.launch.is_none());
+        let _ = a.update(Msg::Show(Panel::Steam));
+        let _ = a.update(Msg::SwitchAccount(B));
+        let _ = a.update(Msg::ConfirmPlay);
+        assert_eq!(a.launch.as_ref().unwrap().phase, Phase::Switching);
+        let _ = a.next_phase(Phase::Waiting);
+        let _ = a.next_phase(Phase::Checking);
+        assert_eq!(a.launch.as_ref().unwrap().phase, Phase::Started);
+        assert_eq!(a.local.as_ref().unwrap().info.active, Some(B));
+        assert!(a.db.games.is_empty() && a.downloads.waiting.is_empty());
+        let _ = a.update(Msg::CancelPlay);
+        a.prefs.hidden.insert(A);
+        let _ = a.update(Msg::Show(Panel::Steam));
+        let _ = a.update(Msg::SwitchAccount(A));
+        assert!(a.launch.is_none());
+    }
     #[test]
     fn current_user_skips_restart_and_stale_clicks_do_not_switch_profiles() {
         use crate::{Msg, Panel, launch::Phase};
@@ -308,6 +430,30 @@ mod tests {
         assert!(app.launch_users(usize::MAX).is_empty());
         app.local = None;
         assert!(!app.choose_user(0, B));
+    }
+
+    #[test]
+    fn screen_privacy_obscures_aliases_and_suffixes_without_merging_profiles() {
+        let mut app = fixture();
+        app.prefs.aliases.insert(B, "Чтобы не было видно".into());
+        app.prefs.private = true;
+        let visible = app.launch_users(0);
+        let id = app.selected_user(0);
+        for (n, user) in [A, B, C].into_iter().enumerate() {
+            let expected = format!("Профиль {}", n + 1);
+            assert_eq!(app.user_label(user), expected);
+            assert_eq!(app.profile_name(app.profile(user).unwrap()), expected);
+            assert_eq!(app.profile_hint(user), expected);
+        }
+        let _ = app.update(crate::Msg::Show(crate::Panel::Rename(B)));
+        assert_eq!(app.panel, crate::Panel::Steam);
+        assert!(app.draft.is_empty());
+        let _ = app.update(crate::Msg::CopyFriendCode(B));
+        assert_eq!(app.copied_friend, None);
+        app.prefs.private = false;
+        assert_eq!(app.user_label(B), "Чтобы не было видно");
+        assert_eq!(app.launch_users(0), visible);
+        assert_eq!(app.selected_user(0), id);
     }
 
     #[test]

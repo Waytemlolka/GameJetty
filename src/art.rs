@@ -13,6 +13,7 @@ pub type Key = Arc<Request>;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Request {
     Raw(PathBuf),
+    Custom(PathBuf, crate::decoration::Slot),
     Poster {
         old: Option<PathBuf>,
         hero: Option<PathBuf>,
@@ -24,6 +25,7 @@ pub enum Request {
 pub enum Source {
     Ready(Handle),
     Deferred(Key),
+    Custom(Key, Box<Option<Source>>),
 }
 
 #[derive(Default)]
@@ -31,6 +33,7 @@ pub struct Cache(HashMap<Key, Entry>);
 struct Entry {
     handle: Option<Handle>,
     used: Cell<bool>,
+    failed: bool,
 }
 
 impl Cache {
@@ -49,6 +52,7 @@ impl Cache {
             Entry {
                 handle: None,
                 used: Cell::new(true),
+                failed: false,
             },
         );
         true
@@ -61,6 +65,7 @@ impl Cache {
             .is_some_and(|(key, _)| Arc::ptr_eq(key, path))
             && let Some(entry) = self.0.get_mut(path)
         {
+            entry.failed = handle.is_none();
             entry.handle = handle;
         }
     }
@@ -68,6 +73,15 @@ impl Cache {
         let entry = self.0.get(path)?;
         entry.used.set(true);
         Some(&entry.handle)
+    }
+    pub fn failed(&self, path: &Key) -> bool {
+        self.0.get(path).is_some_and(|entry| {
+            entry.used.set(true);
+            entry.failed
+        })
+    }
+    pub fn forget_custom(&mut self, id: u32, slot: crate::decoration::Slot) {
+        self.0.retain(|key,_|!matches!(&**key,Request::Custom(p,s) if *s==slot && p.file_name().and_then(|v|v.to_str()).and_then(crate::decoration::Slot::parse)==Some((id,slot))));
     }
     pub fn clear(&mut self) {
         self.0.clear();
@@ -163,6 +177,9 @@ fn portrait(img: &image::RgbImage) -> Handle {
 pub fn read(request: &Request) -> Option<Handle> {
     match request {
         Request::Raw(path) => bytes(path).map(Handle::from_bytes),
+        Request::Custom(path, kind) => crate::decoration::jpeg(path, *kind)
+            .ok()
+            .map(Handle::from_bytes),
         Request::Poster { old, hero, header } => {
             read_poster(old.as_deref(), hero.as_deref(), header.as_deref())
         }
@@ -193,9 +210,64 @@ fn read_poster(old: Option<&Path>, hero: Option<&Path>, header: Option<&Path>) -
     Some(portrait(&sharp))
 }
 
+/// Read only bounded, local Steam avatar files. Never look up remote profiles.
+pub(crate) fn avatar(path: &Path) -> Option<Handle> {
+    use std::os::windows::fs::MetadataExt;
+    if !crate::storage::local_volume(path) {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() > 1_000_000 {
+        return None;
+    }
+    let bytes = crate::licenses::limited(path, 1_000_000)?;
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (x, y) = reader.into_dimensions().ok()?;
+    if !(8..=1024).contains(&x) || !(8..=1024).contains(&y) {
+        return None;
+    }
+    let mut avatar = image::load_from_memory(&bytes)
+        .ok()?
+        .resize_to_fill(64, 64, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    for (x, y, p) in avatar.enumerate_pixels_mut() {
+        let distance = (x as f32 - 31.5).hypot(y as f32 - 31.5);
+        p[3] = (p[3] as f32 * (32. - distance).clamp(0., 1.)) as u8;
+    }
+    Some(Handle::from_rgba(64, 64, avatar.into_raw()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn avatar_rejects_bad_data_and_has_transparent_corners() {
+        let folder = std::env::temp_dir().join(format!("gj-avatar-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("avatar.png");
+        std::fs::write(&file, b"broken").unwrap();
+        assert!(avatar(&file).is_none());
+        image::ImageBuffer::from_pixel(100, 75, image::Rgba([128u8, 64, 32, 255]))
+            .save(&file)
+            .unwrap();
+        if let Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = avatar(&file).unwrap()
+        {
+            assert_eq!((width, height), (64, 64));
+            assert_eq!(pixels[3], 0);
+            assert_eq!(pixels[(32 * 64 + 32) * 4 + 3], 255);
+        } else {
+            panic!("expected a masked bitmap")
+        }
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
     #[test]
     fn only_keep_images_near_the_current_page_and_reject_late_results() {
         let mut cache = Cache::default();

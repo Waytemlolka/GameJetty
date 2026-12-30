@@ -1,71 +1,113 @@
-//! Short, optional first-run tour. Reuses the same profile import as Settings.
+//! Optional first-run tour. Reuses the same profile import as Settings.
 use super::*;
 use crate::{Language, Step, tr, tr_format};
 use iced::widget::column;
 
+impl Step {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Welcome => tr!("Добро пожаловать", "Welcome to GameJetty"),
+            Self::Profiles => tr!("Подключите игры Steam", "Import your Steam games"),
+            Self::Library => tr!("Поиск и запуск", "Find and play"),
+            Self::Actions => tr!("Действия с игрой", "Game actions"),
+            Self::Organize => tr!("Ваша библиотека", "Your library"),
+            Self::Custom => tr!("Обложки и ярлыки", "Covers and shortcuts"),
+            Self::Tray => tr!("Окна и трей", "Windows and tray"),
+            Self::Privacy => tr!("Приватность и данные", "Privacy and data"),
+        }
+    }
+    fn lead(self) -> &'static str {
+        match self {
+            Self::Welcome => tr!(
+                "Соберите игры со всех своих аккаунтов Steam в одной библиотеке. Выберите язык и тему, чтобы начать.",
+                "Bring your Steam accounts together in one library. Choose a language and theme to get started."
+            ),
+            Self::Profiles => tr!(
+                "Загрузите личные и семейные игры, в том числе неустановленные. Для каждого аккаунта по очереди войдите в Steam и вернитесь сюда.",
+                "Include shared and uninstalled games. Sign in to each account in Steam and come back here to import its library."
+            ),
+            Self::Library => tr!(
+                "У каждой игры одна карточка, даже если доступ есть у нескольких аккаунтов.",
+                "Each game has one card, even when several accounts have access."
+            ),
+            Self::Actions => tr!(
+                "Наведите курсор на обложку для запуска или установки. Нажмите на саму обложку, чтобы узнать подробности.",
+                "Hover to play or install. Select the cover to open game details."
+            ),
+            Self::Organize => tr!(
+                "Задайте стартовый раздел в «Настройки → Основные». Выбор профиля при открытии не меняет вход в Steam.",
+                "Pick a start page under Settings → General. Opening a profile leaves your Steam login unchanged."
+            ),
+            Self::Custom => tr!(
+                "Настройте вид сетки для всей библиотеки или выберите картинку для одной игры.",
+                "Change the grid for your entire library or pick artwork for an individual game."
+            ),
+            Self::Tray => tr!(
+                "Кнопка «−» сворачивает окно на панель задач. Для кнопки «×» в основных настройках выберите выход или трей.",
+                "The minimize button sends GameJetty to the taskbar. Set × to quit or hide to the tray in General."
+            ),
+            Self::Privacy => tr!(
+                "Открыть это знакомство снова можно через меню «Справка».",
+                "Come back to this tour any time from the Help menu."
+            ),
+        }
+    }
+}
 impl App {
     pub(super) fn welcome(&self) -> El {
         let Panel::Welcome(step) = self.panel else {
             unreachable!()
         };
         let colors = self.colors();
-        let (index, title, lead, content) = match step {
-            Step::Welcome => (
-                1,
-                tr!("Добро пожаловать", "Welcome to GameJetty"),
-                tr!(
-                    "Соберите игры со всех своих аккаунтов Steam в одной библиотеке. Выберите язык и тему, чтобы начать.",
-                    "Bring your Steam accounts together in one library. Choose a language and theme to get started."
-                ),
-                self.welcome_style(),
-            ),
-            Step::Profiles => (
-                2,
-                tr!("Подключите игры Steam", "Import your Steam games"),
-                tr!(
-                    "Загрузите личные и семейные игры, в том числе неустановленные. Для другого аккаунта смените профиль в Steam и вернитесь сюда.",
-                    "Import the active account’s games, including shared and uninstalled titles. To add another account, sign in to it in Steam and return here."
-                ),
-                self.welcome_profiles(),
-            ),
-            Step::Library => (
-                3,
-                tr!("Как пользоваться библиотекой", "Find and play your games"),
-                tr!(
-                    "К этому знакомству можно вернуться в настройках, в разделе «О программе».",
-                    "You can take this tour again from Settings → About."
-                ),
-                self.welcome_tips(),
-            ),
+        let content = match step {
+            Step::Welcome => self.welcome_style(),
+            Step::Profiles => self.welcome_profiles(),
+            _ => self.welcome_tips(step),
         };
-        let mut steps = row![].spacing(5).align_y(Center);
-        for n in 1..=3 {
-            let shade = if n <= index { 226 } else { colors.divider + 18 };
+        let mut steps = row![].align_y(Center);
+        for page in Step::ALL {
+            let shade = if page == step {
+                242
+            } else if page.index() < step.index() {
+                149
+            } else {
+                colors.divider + 22
+            };
+            let bar = container(space())
+                .width(if step == page { 29 } else { 17 })
+                .height(4)
+                .style(move |_| surface(shade, 0, 2.));
             steps = steps.push(
-                container(space())
-                    .width(22)
-                    .height(4)
-                    .style(move |_| surface(shade, 0, 2.)),
+                self.hint(
+                    self.btn(bar, Msg::Show(Panel::Welcome(page)), 0, 0)
+                        .padding([9, 3]),
+                    page.title(),
+                    widget::tooltip::Position::Bottom,
+                ),
             );
         }
         let header = row![
             self.brand(),
             gap(),
-            self.label(format!("{index} / 3"), 12., GRAY),
+            self.label(
+                format!("{} / {}", step.index() + 1, Step::ALL.len()),
+                12.,
+                GRAY
+            ),
             steps
         ]
         .align_y(Center)
         .spacing(10);
         let body = column![
-            self.bold(title, 23.).wrapping(text::Wrapping::Word),
-            self.guide_text(lead),
+            self.bold(step.title(), 23.).wrapping(text::Wrapping::Word),
+            self.guide_text(step.lead()),
             v(3.),
             content,
         ]
         .spacing(9)
         .width(Fill);
         let mut footer = row![].spacing(10).align_y(Center);
-        if step != Step::Library {
+        if step.next().is_some() {
             footer = footer.push(
                 self.btn(
                     self.label(tr!("Пропустить", "Skip tour"), 13., GRAY),
@@ -77,12 +119,7 @@ impl App {
             );
         }
         footer = footer.push(gap());
-        if step != Step::Welcome {
-            let back = if step == Step::Library {
-                Step::Profiles
-            } else {
-                Step::Welcome
-            };
+        if let Some(back) = step.previous() {
             footer = footer.push(
                 self.btn(
                     self.label(tr!("Назад", "Back"), 13., 210),
@@ -93,10 +130,9 @@ impl App {
                 .padding([9, 16]),
             );
         }
-        let (next, label) = match step {
-            Step::Welcome => (Panel::Welcome(Step::Profiles), tr!("Далее", "Next")),
-            Step::Profiles => (Panel::Welcome(Step::Library), tr!("Далее", "Next")),
-            Step::Library => (Panel::Closed, tr!("В библиотеку", "Open library")),
+        let (next, label) = match step.next() {
+            Some(page) => (Panel::Welcome(page), tr!("Далее", "Next")),
+            None => (Panel::Closed, tr!("В библиотеку", "Open library")),
         };
         footer = footer.push(
             self.btn(
@@ -329,8 +365,8 @@ impl App {
         if info.found {
             let hint = if self.local_only() {
                 tr!(
-                    "Для импорта разрешите управление Steam в разделе «Основные».",
-                    "Enable Steam controls in General to import games."
+                    "Для импорта разрешите управление в «Настройки → Steam».",
+                    "Enable controls in Settings → Steam to import games."
                 )
             } else {
                 tr!(
@@ -343,32 +379,229 @@ impl App {
         body.into()
     }
 
-    fn welcome_tips(&self) -> El {
-        let tip = |symbol, title, note| {
-            let colors = self.colors();
+    fn welcome_tips(&self, step: Step) -> El {
+        use crate::shortcuts::Action;
+        let colors = self.colors();
+        let tip = |symbol, title: &str, note: &str, key: Option<Action>| {
             let tile = container(icon(symbol, 18., 226))
                 .center(36)
                 .style(move |_| surface(colors.selected, 0, CONTROL_RADIUS));
+            let mut heading = row![self.bold(title, 14.)].spacing(10).align_y(Center);
+            if let Some(action) = key {
+                let key = self.prefs.keys.get(action);
+                if !key.is_empty() {
+                    heading = heading.push(
+                        container(self.label(key, 11., 200))
+                            .padding([1, 6])
+                            .style(move |_| surface(colors.raised, colors.divider + 22, 5.)),
+                    );
+                }
+            }
             row![
                 tile,
-                column![self.bold(title, 14.), self.guide_text(note)]
+                column![heading, self.guide_text(note)]
                     .spacing(3)
                     .width(Fill)
             ]
             .spacing(12)
             .align_y(Center)
         };
-        column![
-            tip("search",tr!("Найдите игру · Ctrl + K","Find a game · Ctrl + K"),
-                tr!("Введите название или AppID. У каждой игры одна карточка, даже если доступ есть у нескольких аккаунтов.",
-                "Search by title or AppID. Each game has one card, even when several accounts own it.")),
-            tip("people",tr!("Выберите аккаунт", "Choose an account"),
-                tr!("Нажмите на имя под обложкой. Если нужно сменить аккаунт для запуска, GameJetty попросит подтверждение.",
-                "Select the name below the cover. GameJetty asks before switching Steam accounts to launch a game.")),
-            tip("refresh",tr!("Обновите библиотеку", "Refresh your library"),
-                tr!("F5 проверяет установки. После покупки или изменений в Steam Family откройте «Аккаунты» и обновите список игр.",
-                "F5 checks installations. After purchases or Steam Family changes, go to Accounts and refresh your games."))
-        ].spacing(14).into()
+        let items = match step {
+            Step::Welcome | Step::Profiles => unreachable!(),
+            Step::Library => column![
+                tip(
+                    "search",
+                    tr!("Найдите игру", "Find a game"),
+                    tr!(
+                        "Введите название или AppID. Поиск работает внутри выбранного раздела.",
+                        "Search for a title or AppID within the current section."
+                    ),
+                    Some(Action::Find)
+                ),
+                tip(
+                    "people",
+                    tr!("Выберите аккаунт", "Choose an account"),
+                    tr!(
+                        "Нажмите на имя под обложкой. Приоритет задаётся в «Настройки → Steam». Смену профиля нужно подтвердить.",
+                        "Select the name under a cover. Set account priority in Settings → Steam. Confirm before switching."
+                    ),
+                    None
+                ),
+                tip(
+                    "refresh",
+                    tr!("Проверьте доступ", "Check access"),
+                    tr!(
+                        "«Обновить» проверяет установки. После покупки или изменений в Steam Family обновите игры в разделе «Аккаунты». Там появится сводка изменений.",
+                        "Refresh checks installations. After purchases or Steam Family changes, refresh the game list in Accounts and review the changes there."
+                    ),
+                    Some(Action::Refresh)
+                )
+            ],
+            Step::Actions => {
+                let option = |value, label| {
+                    let selected = self.prefs.context_menus == value;
+                    self.btn(
+                        self.label(label, 13., if selected { WHITE } else { GRAY }),
+                        Msg::ContextMenus(value),
+                        if selected { colors.selected } else { 0 },
+                        0,
+                    )
+                    .padding([6, 14])
+                };
+                let choices = container(
+                    row![
+                        option(true, tr!("Вкл", "On")),
+                        option(false, tr!("Выкл", "Off"))
+                    ]
+                    .spacing(2),
+                )
+                .padding(3)
+                .style(move |_| surface(colors.raised, colors.edge, CONTROL_RADIUS + 3.));
+                column![
+                    row![
+                        self.bold(tr!("Меню по правому клику", "Right-click menu"), 14.),
+                        gap(),
+                        choices
+                    ]
+                    .align_y(Center),
+                    tip(
+                        "menu",
+                        tr!("Быстрые действия", "Quick actions"),
+                        tr!(
+                            "Правый клик на игре открывает избранное, коллекции и оформление. Выбор можно изменить в настройках библиотеки.",
+                            "Right-click a game for favorites, collections and artwork. You can change this in Library settings."
+                        ),
+                        None
+                    ),
+                    tip(
+                        "dl",
+                        tr!("Установка и удаление", "Installs and removals"),
+                        tr!(
+                            "Ход загрузки и скорость видны внизу в «Загрузках». Для удаления откройте карточку и подтвердите действие. Перенос между дисками доступен в Steam.",
+                            "Open Downloads at the bottom for progress and speed. Confirm removals from game details. Move games between drives in Steam."
+                        ),
+                        Some(Action::Downloads)
+                    )
+                ]
+            }
+            Step::Organize => column![
+                tip(
+                    "filter",
+                    tr!("Отдельные фильтры", "Independent filters"),
+                    tr!(
+                        "Откройте аккаунт и выберите «Steam Family» и «Не установлено». Остальные разделы не изменятся. Фильтры действуют до выхода.",
+                        "Select an account, then Steam Family and Not installed. Other sections stay unchanged. Filters reset on exit."
+                    ),
+                    None
+                ),
+                tip(
+                    "star",
+                    tr!("Избранное и коллекции", "Favorites and collections"),
+                    tr!(
+                        "Нажмите звезду на обложке. Для новой коллекции нажмите «+» слева, затем добавьте игры.",
+                        "Use the star on a cover to mark a favorite. Select + in the sidebar to create a collection and add games."
+                    ),
+                    Some(Action::Favorites)
+                ),
+                tip(
+                    "sidebar",
+                    tr!("Боковая панель", "Sidebar"),
+                    tr!(
+                        "В основных настройках скройте лишние пункты. Через «Вид → Все разделы» можно открыть их снова.",
+                        "Hide unused shortcuts in General. View → All sections keeps everything within reach."
+                    ),
+                    None
+                )
+            ],
+            Step::Custom => column![
+                tip(
+                    "grid",
+                    tr!("Сетка и список", "Grid and list"),
+                    tr!(
+                        "Выберите режим в меню «Вид». В настройках библиотеки можно включить ползунок размера обложек.",
+                        "Use View to switch layouts. Enable the cover size slider in Library settings."
+                    ),
+                    Some(Action::View)
+                ),
+                tip(
+                    "picture",
+                    tr!("Свои картинки", "Custom artwork"),
+                    tr!(
+                        "Откройте «Оформление» в карточке. Выберите JPG или PNG для обложки и баннера. Оригинал можно вернуть.",
+                        "Open Artwork in game details. Choose a JPG or PNG for the cover and banner. Restore the original any time."
+                    ),
+                    None
+                ),
+                tip(
+                    "plus",
+                    tr!("Сторонние игры", "Non-Steam games"),
+                    tr!(
+                        "В меню «Инструменты» добавьте игру через её EXE. Выбирайте только знакомые файлы. Удаление ярлыка оставит игру на диске.",
+                        "Use Tools to add a game from a trusted EXE. Removing the shortcut leaves the game on disk."
+                    ),
+                    None
+                )
+            ],
+            Step::Tray => column![
+                tip(
+                    "play",
+                    tr!("Быстрый запуск из трея", "Playing from the tray"),
+                    tr!(
+                        "Нажмите правой кнопкой на значок. Запустите игру из недавних или избранного.",
+                        "Right-click the icon to play installed games from Recents or Favorites."
+                    ),
+                    None
+                ),
+                tip(
+                    "steam",
+                    tr!("Когда скрывать Steam", "When to hide Steam"),
+                    tr!(
+                        "Выберите события в «Настройки → Steam». Открытое вручную окно останется до следующего события.",
+                        "Select Hide Steam to tray events in Settings → Steam. A window you opened stays visible until the next event."
+                    ),
+                    None
+                ),
+                tip(
+                    "screen",
+                    tr!("Вход в Windows", "Windows startup"),
+                    tr!(
+                        "В «Основных» выберите окно или трей. GameJetty запускает Steam только по команде.",
+                        "In General, choose to start in a window or in the tray. GameJetty only starts Steam when an action requires it."
+                    ),
+                    Some(Action::Settings)
+                )
+            ],
+            Step::Privacy => column![
+                tip(
+                    "people",
+                    tr!("Режим приватности", "Privacy mode"),
+                    tr!(
+                        "В разделе «Внешний вид» скройте имена и аватары, коды друзей и пути. Названия коллекций останутся видны.",
+                        "Hide names, avatars, friend codes and paths under Appearance. Collection names stay visible."
+                    ),
+                    Some(Action::HideNames)
+                ),
+                tip(
+                    "drive",
+                    tr!("Резервная копия", "Backup"),
+                    tr!(
+                        "В разделе «Данные» сохраните избранное и коллекции. Перед объединением проверьте содержимое копии. Для ярлыков заново выберите EXE.",
+                        "Back up favorites and collections under Data. Preview before merging. Select the EXE again for imported shortcuts."
+                    ),
+                    None
+                ),
+                tip(
+                    "keys",
+                    tr!("Свои сочетания", "Custom shortcuts"),
+                    tr!(
+                        "В «Горячих клавишах» выберите действие и нажмите новое сочетание. Esc отменяет ввод.",
+                        "In Shortcuts, choose an action and press a new combination. Press Esc to cancel."
+                    ),
+                    None
+                )
+            ],
+        };
+        items.spacing(14).into()
     }
     pub(super) fn update_notice(&self) -> El {
         let colors = self.colors();

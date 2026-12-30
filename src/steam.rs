@@ -20,6 +20,7 @@ pub struct Info {
     pub found: bool,
     pub active: Option<u64>,
     pub profiles: Vec<Profile>,
+    pub avatars: BTreeMap<u64, Handle>,
     unnamed: BTreeSet<u64>,
     pub folders: Vec<PathBuf>,
     pub problems: usize,
@@ -45,7 +46,9 @@ impl Snapshot {
             return false;
         }
         let current: BTreeSet<_> = self.games.iter().map(|g| g.id).collect();
-        previous.iter().any(|g| !current.contains(&g.id))
+        previous
+            .iter()
+            .any(|g| !g.external && !current.contains(&g.id))
     }
 }
 // Don't dump user identifiers, artwork or library paths in message traces.
@@ -128,6 +131,9 @@ fn discover_at(dir: Option<PathBuf>, data: Option<&Path>) -> Snapshot {
     }
     // A profile missing in loginusers cannot be used to switch or launch.
     // Expose its saved AppIDs only on explicit request in Settings.
+    if let Some(data) = data {
+        crate::decoration::apply(data, &mut snapshot.games);
+    }
     snapshot.info.archives.extend(saved);
     snapshot
 }
@@ -472,6 +478,7 @@ fn installed_game((obj, flags): (Obj<'_>, u32), apps: &Path, id: u32) -> Option<
     };
     let size = bytes("SizeOnDisk");
     Some(Game {
+        external: false,
         id,
         name,
         installed: true,
@@ -498,6 +505,13 @@ fn scan(root: Option<PathBuf>) -> Snapshot {
     let info = &mut result.info;
     info.found = true;
     profiles(&root, info);
+    // Keep only small round thumbnails in memory, never copy or fetch profile data.
+    let avatars = root.join("config/avatarcache");
+    for p in info.profiles.iter().take(64) {
+        if let Some(bitmap) = crate::art::avatar(&avatars.join(format!("{}.png", p.id))) {
+            info.avatars.insert(p.id, bitmap);
+        }
+    }
     let mut games = BTreeMap::<u32, Game>::new();
     for folder in folders(&root, info) {
         let apps = folder.join("steamapps");
@@ -665,12 +679,16 @@ fn add_licenses(
                                 && catalog.get(id).is_some_and(|entry| entry.kind == 1)
                         })
                         .collect();
-                    let before = report.games.len();
+
                     report.games.retain(|id, _| {
-                        installed.contains(id)
-                            || !catalog.get(id).is_some_and(|entry| entry.installed_only)
+                        let show = installed.contains(id)
+                            || !catalog.get(id).is_some_and(|entry| entry.installed_only);
+                        if !show {
+                            report.waiting_ids.insert(*id);
+                        }
+                        show
                     });
-                    report.waiting = before - report.games.len();
+                    report.waiting = report.waiting_ids.len();
                     if let Some(ids) = lists.check {
                         info.checks.insert(profile.id, compare(&ids, &report));
                     }
@@ -704,6 +722,7 @@ fn add_licenses(
                 info.catalog_warnings += 1;
             }
             let g = games.entry(id).or_insert_with(|| Game {
+                external: false,
                 id,
                 name: meta
                     .filter(|m| !m.name.is_empty())

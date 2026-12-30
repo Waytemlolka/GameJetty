@@ -340,10 +340,22 @@ impl App {
                             16.
                         ),
                         self.label(
-                            crate::tr!(
-                                "Для установки откройте карточку игры в библиотеке.",
-                                "To install a game, open it in your library."
-                            ),
+                            if self.local.is_none() {
+                                crate::tr!(
+                                    "Здесь видны загрузки и установки Steam.",
+                                    "Steam downloads and installations appear here."
+                                )
+                            } else if self.local_only() {
+                                crate::tr!(
+                                    "Команды Steam отключены. Здесь доступен только просмотр.",
+                                    "Steam controls are off. Downloads are read-only."
+                                )
+                            } else {
+                                crate::tr!(
+                                    "Для установки откройте карточку игры в библиотеке.",
+                                    "To install a game, open it in your library."
+                                )
+                            },
                             13.,
                             GRAY
                         )

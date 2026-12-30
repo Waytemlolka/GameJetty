@@ -74,6 +74,10 @@ fn post_close(root: &Path, user: u64) -> bool {
     false
 }
 
+pub(crate) fn visible() -> bool {
+    super::client_root().is_ok_and(|root| main_window(&root).is_some())
+}
+
 pub(super) fn minimize(root: &Path, user: u64) {
     post_close(root, user);
 }
@@ -102,6 +106,53 @@ pub(super) fn cancel() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
+/// At normal startup inspect the client once. At Windows sign-in the two
+/// startup apps can arrive out of order. Give a concurrent Steam login one
+/// bounded opportunity, then leave future manual opens alone.
+pub(super) fn at_start(login: bool) -> impl Future<Output = ()> {
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    async move {
+        let Ok(root) = super::client_root() else {
+            return;
+        };
+        let same = || GENERATION.load(Ordering::Relaxed) == generation;
+        if !same() {
+            return;
+        }
+        if let Ok(Some(user)) = super::current(&root) {
+            if same() {
+                post_close(&root, user);
+            }
+            return;
+        }
+        if !login {
+            return;
+        }
+        // No long sleep on the UI executor. A manual launch later is not a
+        // new startup event, and a queue cancellation invalidates this worker.
+        let _ = thread::Builder::new()
+            .name("gj-session-start".into())
+            .spawn(move || {
+                for _ in 0..30 {
+                    thread::sleep(Duration::from_millis(500));
+                    if GENERATION.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
+                    if let Ok(Some(user)) = super::current(&root) {
+                        wait_for_window(
+                            || {
+                                GENERATION.load(Ordering::Relaxed) == generation
+                                    && super::current(&root) == Ok(Some(user))
+                            },
+                            || post_close(&root, user),
+                            thread::sleep,
+                        );
+                        return;
+                    }
+                }
+            });
+    }
+}
 pub(super) fn after_action(user: u64) -> impl Future<Output = ()> {
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     async move {

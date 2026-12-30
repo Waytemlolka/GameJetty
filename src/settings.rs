@@ -29,15 +29,73 @@ pub enum Density {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 pub enum CoverSize {
+    Tiny,
     Small,
     #[default]
     Normal,
     Large,
+    Huge,
+}
+impl CoverSize {
+    pub fn choices() -> [(&'static str, Self); 5] {
+        [
+            (crate::tr!("Мини", "Tiny"), Self::Tiny),
+            (crate::tr!("Маленькие", "Small"), Self::Small),
+            (crate::tr!("Обычные", "Medium"), Self::Normal),
+            (crate::tr!("Крупные", "Large"), Self::Large),
+            (crate::tr!("Максимум", "Extra large"), Self::Huge),
+        ]
+    }
+    pub fn index(self) -> usize {
+        Self::choices()
+            .iter()
+            .position(|&(_, v)| v == self)
+            .unwrap_or(2)
+    }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Home {
+    #[default]
+    All,
+    Installed,
+    Missing,
+    Starred,
+    Last,
+    Account(u64),
+    Collection(String),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AccountMode {
+    #[default]
+    Remember,
+    Active,
+    Owned,
+    Ask,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Animation {
+    #[default]
+    System,
+    On,
+    Off,
+}
+impl Animation {
+    pub(crate) fn enabled(self) -> bool {
+        match self {
+            Self::System => crate::motion::system_animations(),
+            Self::Off => false,
+            Self::On => true,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub animation: Animation,
+    pub home: Home,
+    pub last_page: Home,
     pub language: crate::i18n::Language,
     pub welcome_done: bool,
     pub auto_updates: bool,
@@ -46,7 +104,14 @@ pub struct Settings {
     pub typeface: Typeface,
     pub density: Density,
     pub sidebar: bool,
+    pub sidebar_items: [bool; 3],
+    pub context_menus: bool,
+    pub avatars: bool,
+    pub private: bool,
+    pub keys: crate::shortcuts::Bindings,
+    pub account_mode: AccountMode,
     pub steam_tray: bool,
+    pub tray_rules: [bool; 8],
     pub local_only: bool,
     // Older versions used the minus button for the tray. Its preference
     // must not change the new X button or stop older settings from loading.
@@ -58,6 +123,7 @@ pub struct Settings {
     pub quick_storage: bool,
     pub list: bool,
     pub cover_size: CoverSize,
+    pub show_scale: bool,
     pub resume: usize,
     pub enabled: [bool; 3],
     pub folded: [bool; 3],
@@ -70,16 +136,26 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            home: Home::All,
+            last_page: Home::All,
             language: crate::i18n::Language::default(),
             // Existing settings were written before the first-run guide.
             welcome_done: true,
             auto_updates: false,
             last_update_check: 0,
             appearance: Appearance::default(),
+            animation: Animation::default(),
             typeface: Typeface::default(),
             density: Density::default(),
             sidebar: true,
+            sidebar_items: [true; 3],
+            context_menus: true,
+            avatars: true,
+            private: false,
+            keys: Default::default(),
+            account_mode: AccountMode::default(),
             steam_tray: true,
+            tray_rules: [true; 8],
             local_only: false,
             _legacy_minimize_tray: false,
             close_to_tray: true,
@@ -87,6 +163,7 @@ impl Default for Settings {
             quick_storage: true,
             list: false,
             cover_size: CoverSize::default(),
+            show_scale: true,
             resume: 1,
             enabled: [true; 3],
             folded: [false; 3],
@@ -106,12 +183,15 @@ impl Settings {
         match crate::storage::read(path) {
             Ok(bytes) => {
                 let mut prefs: Self = serde_json::from_slice(&bytes)?;
+                prefs.keys.sanitize();
                 if prefs.resume > 2 {
                     prefs.resume = 1
                 }
-                prefs
-                    .aliases
-                    .retain(|_, name| !name.trim().is_empty() && name.chars().count() <= 32);
+                prefs.aliases.retain(|_, name| {
+                    !name.trim().is_empty()
+                        && name.chars().count() <= 32
+                        && name.chars().all(crate::i18n::label_char)
+                });
                 Ok(prefs)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self {
@@ -130,6 +210,9 @@ impl Settings {
     }
     pub fn rename(&mut self, profile: &Profile, value: &str) {
         let value = value.trim();
+        if !value.chars().all(crate::i18n::label_char) {
+            return;
+        }
         if value.is_empty() || value == profile.name {
             self.aliases.remove(&profile.id);
         } else {
@@ -142,7 +225,14 @@ impl Settings {
         let hidden = self.hidden.remove(&id);
         let before = self.preferred.len();
         self.preferred.retain(|_, user| *user != id);
-        hidden || aliased || before != self.preferred.len()
+        let mut changed = hidden || aliased || before != self.preferred.len();
+        for page in [&mut self.home, &mut self.last_page] {
+            if *page == Home::Account(id) {
+                *page = Home::All;
+                changed = true
+            }
+        }
+        changed
     }
     pub fn toggle(&mut self, id: u64) {
         if !self.hidden.remove(&id) {
@@ -153,6 +243,56 @@ impl Settings {
         profiles.iter().filter(|p| !self.hidden.contains(&p.id))
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HideSteam {
+    Open,
+    Login,
+    Switch,
+    Launch,
+    Exit,
+    Install,
+    Uninstall,
+    Sync,
+}
+impl HideSteam {
+    pub const ALL: [Self; 8] = [
+        Self::Open,
+        Self::Login,
+        Self::Switch,
+        Self::Launch,
+        Self::Exit,
+        Self::Install,
+        Self::Uninstall,
+        Self::Sync,
+    ];
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Open => crate::tr!("При открытии GameJetty", "On GameJetty startup"),
+            Self::Login => crate::tr!("При входе в Windows", "At Windows sign-in"),
+            Self::Switch => crate::tr!("Смена аккаунта", "Account switch"),
+            Self::Launch => crate::tr!("Запуск игры", "Game launch"),
+            Self::Exit => crate::tr!("Выход из игры", "Game exit"),
+            Self::Install => crate::tr!("Установка", "Installation"),
+            Self::Uninstall => crate::tr!("Удаление", "Uninstallation"),
+            Self::Sync => crate::tr!("Обновление игр", "Game import"),
+        }
+    }
+}
+impl Settings {
+    pub fn hides(&self, event: HideSteam) -> bool {
+        self.steam_tray && self.tray_rules[event as usize]
+    }
+    pub fn toggle_rule(&mut self, event: HideSteam) {
+        if !self.steam_tray {
+            self.tray_rules.fill(false)
+        }
+        let rule = &mut self.tray_rules[event as usize];
+        *rule = !*rule;
+        self.steam_tray = self.tray_rules.contains(&true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +393,40 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "bad-json");
         fs::remove_file(path).unwrap();
         fs::remove_dir(folder).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tray_rule_tests {
+    use super::*;
+    #[test]
+    fn legacy_off_stays_off_and_each_tray_rule_is_independent() {
+        let mut p: Settings = serde_json::from_str(r#"{"steam_tray":false}"#).unwrap();
+        assert!(HideSteam::ALL.into_iter().all(|e| !p.hides(e)));
+        p.toggle_rule(HideSteam::Launch);
+        for e in HideSteam::ALL {
+            assert_eq!(p.hides(e), e == HideSteam::Launch);
+        }
+        p.toggle_rule(HideSteam::Login);
+        p.toggle_rule(HideSteam::Launch);
+        assert!(!p.hides(HideSteam::Launch));
+        assert!(p.hides(HideSteam::Login));
+        assert!(!p.hides(HideSteam::Open));
+        let json = serde_json::to_string(&p).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert!(restored.hides(HideSteam::Login));
+        assert!(!restored.hides(HideSteam::Launch));
+    }
+}
+#[test]
+fn older_settings_follow_system_motion_until_the_user_overrides_it() {
+    let mut prefs = serde_json::from_str::<Settings>(r#"{"avatars":false}"#).unwrap();
+    assert_eq!(prefs.animation, Animation::System);
+    for mode in [Animation::Off, Animation::On] {
+        prefs.animation = mode;
+        let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(copy.animation, mode);
+        assert_eq!(copy.animation.enabled(), mode == Animation::On);
+        assert!(!copy.avatars);
     }
 }

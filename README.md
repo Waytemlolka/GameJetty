@@ -1,177 +1,79 @@
-# GameJetty v0.9.7
+# GameJetty
 
-GameJetty объединяет библиотеки нескольких аккаунтов Steam на одном компьютере с Windows 10 или 11 (x64). Найдите игру по названию или AppID, посмотрите, у кого есть личная копия или доступ через Steam Family, и выберите аккаунт для запуска.
+**One library for your Steam accounts on Windows.** Find a game once, see which accounts have a copy or Steam Families access, and choose where to play. GameJetty runs locally and uses your existing Steam client for sign-in and game management.
 
-- Одна карточка на каждый AppID, даже если игра есть у нескольких аккаунтов.
-- Установленные и неустановленные игры, программы и демоверсии.
-- Поиск, фильтры, избранное и собственные коллекции.
-- Переключение аккаунтов, запуск, установка и удаление через клиент Steam.
-- Очередь загрузок, скорость скачивания и оценка оставшегося времени.
+[Русский](README.ru.md) · [Downloads](https://github.com/Waytemlolka/GameJetty/releases) · [Privacy](PRIVACY.md) · [Build and test](CONTRIBUTING.md)
 
-GameJetty хранит данные на этом ПК. Для входа и подтверждения Steam Guard используется сам Steam. У GameJetty нет отдельной регистрации.
+![GameJetty in OLED mode with sample covers, accounts, collections and the quick launch banner](docs/images/library-en.png)
 
-## Установка
+*The [gallery](https://github.com/Waytemlolka/GameJetty#gamejetty) uses fictional accounts and original demo artwork. Try it with `GameJetty.exe --demo`.*
 
-Выберите подходящий вариант. Оба используют одни и те же настройки текущего пользователя Windows.
+## Get started
 
-| Файл | Как запустить |
+GameJetty v0.9.20 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
+
+1. Choose `GameJetty-v0.9.20-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v0.9.20-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
+2. Sign in **in Steam**. In the first-run tour or **GameJetty → Accounts**, choose **Import games**. Repeat once for each account with that account signed in. Import can include games you haven't installed.
+3. Pick a game in **All games**. Use the menu under its cover to select an account, then click **Play**. Confirm if Steam needs to restart on another account. Complete any sign-in or Steam Guard prompt in Steam.
+4. Bought a game or changed family membership? Choose **Accounts → Refresh games** on the active account. **F5** rereads the local library and saved reports. It does not request new licenses.
+
+```powershell
+Get-FileHash .\GameJetty-v0.9.20-Setup.exe -Algorithm SHA256
+```
+
+### Which copy should I play?
+
+Each Steam AppID has one card. Open an account on the left to see only the games that account could access at the last import. Select **Filters** and combine family access with **Not installed**. Switch accounts in the sidebar and the first account's filters will stay where you left them for the session. Opening a sidebar section leaves your Steam login unchanged.
+
+![The compact list showing a game with three possible launch accounts](docs/images/list-en.png)
+
+In **Settings → Steam**, choose whether to remember your last choice, prefer the active account, prefer an owned copy, or ask when several accounts qualify. A switch may update the current Windows user's Steam `AutoLoginUser` setting. GameJetty checks the client and active account before dispatch. A game or transfer in progress can delay a switch.
+
+Steam decides whether a license is still valid and a shared copy is free. Cached reports may be incomplete, especially for free games you have never played. The general library also shows games found on disk without confirmed account access. Hide a profile to remove its exclusive games from the combined view. You can show it again in **Accounts**.
+
+## Make the library yours
+
+| Task | Where |
 | --- | --- |
-| `GameJetty-v0.9.7-Setup.exe` | Запустите установщик. Приложение появится в меню «Пуск». Установка в `%LOCALAPPDATA%\Programs\GameJetty` не требует прав администратора. |
-| `GameJetty-v0.9.7-portable.zip` | Распакуйте архив в отдельную папку и откройте `GameJetty.exe`. |
+| Open Favorites, a collection, an account or the last section at launch | **Settings → General**. Choose the visible sidebar sections here too. |
+| See only your uninstalled family games | Open the account first, then combine the two filters. |
+| Edit artwork, favorites or collections | Right-click a game or open its details. Use a JPG or PNG up to 16 MiB and 20 megapixels. You can restore the original art. |
+| Adjust the grid | Drag the bottom-right slider. In **Library**, change or hide the slider and toggle the context menu. |
+| Change theme and motion | **Appearance** has dark gray and OLED black, Geist and Inter, optional avatars and motion settings. |
+| Add a local game | **GameJetty → Add a non-Steam game**. Select a trusted local EXE. Launch requires confirmation. Removing the shortcut leaves the file intact. |
+| Back up favorites and collections | **Settings → Data**. Preview before merging a `.gjbackup`. Manually added titles need their EXE selected again on another PC. |
+| Repeat the guide | **Help** or `GameJetty.exe --welcome` after exiting the app. |
 
-Сборка не подписана. Для проверки файла сравните результат команды PowerShell с соответствующей строкой в `SHA256SUMS.txt`.
+### Downloads and the system tray
 
-```powershell
-Get-FileHash .\GameJetty-v0.9.7-Setup.exe -Algorithm SHA256
-```
+**Install** asks Steam to install the selected copy. Quick mode may begin a download immediately when there is one destination. Use the Steam dialog mode to choose a disk. **Downloads** shows progress, rate, queue and estimated download time when Steam provides data. Unpacking and verification may take longer. Pause or cancel in Steam.
 
-Чтобы посмотреть интерфейс без чтения данных Steam, запустите `GameJetty.exe --demo`. Для просмотра своей библиотеки без команд Steam и сохранения изменений используйте `GameJetty.exe --inspect-library`.
+**Uninstalling removes the shared local installation for all accounts.** Back up unsynced saves and mods first. In quick mode the confirmation in GameJetty can start removal immediately. To [move a game between drives](https://help.steampowered.com/en/faqs/view/4bd4-4528-6b2e-8327), follow the game instructions to open Steam, choose Storage, complete the move there, then refresh GameJetty.
 
-## Первое знакомство
+The minus button minimizes to the taskbar. By default **×** hides GameJetty in the tray. Right-click its tray icon for recent games, favorites, account switching or Steam. **Alt+F4** exits GameJetty and leaves Steam running. Windows sign-in startup is optional and can start in the tray.
 
-При первом открытии выберите **Русский** или **English** и одну из двух тем. На втором шаге можно загрузить список игр активного профиля и добавить следующие аккаунты по очереди. Третий шаг знакомит с поиском, выбором аккаунта и обновлением библиотеки. Нажмите «Пропустить» или Esc, чтобы сразу перейти к играм. Для перехода между шагами работают стрелки влево и вправо.
+Under **Settings → Steam → Hide Steam to tray**, choose which events hide Steam's main window. The options cover opening GameJetty, Windows sign-in, switching accounts, launching or exiting a game, installing, uninstalling and refreshing licenses. Sign-in dialogs stay visible. A manually opened Steam window stays visible until the next selected event.
 
-При обновлении с предыдущей версии сохранённые настройки и русский интерфейс остаются. Повторить знакомство можно в разделе «Настройки → О программе» или с параметром `--welcome`. Для демонстрации без доступа к Steam используйте `GameJetty.exe --demo --welcome`. Язык меняется в разделе «Настройки → Основные» без перезапуска.
+### Default shortcuts
 
-**English quick start.** On first launch select English, choose a theme, then use **Import games** for the active Steam account. To add another account, switch in Steam and return to GameJetty. Press F5 to rescan this PC. Go to **Accounts → Refresh games** after a purchase. After an upgrade, choose **Настройки → Основные → Язык → English**. To repeat the tour open **Settings → About → Take the tour**.
-
-## Как собрать библиотеку
-
-1. Войдите в первый аккаунт в Steam и откройте GameJetty. При запуске GameJetty находит локальные установки. По умолчанию главное окно Steam может свернуться в трей.
-2. Откройте **GameJetty → Аккаунты** и нажмите **Загрузить игры**. Дождитесь результата. В библиотеке появятся и неустановленные игры, для которых Steam сообщил о доступе.
-3. Переключитесь на следующий аккаунт в Steam и повторите загрузку. Уже сохранённые списки остаются доступны. Для каждого профиля достаточно загрузить список один раз, а после покупки игры или изменения состава семьи нажать **Обновить игры** при активном профиле.
-4. Нажмите на имя аккаунта слева, чтобы увидеть его игры. Выбор раздела сам по себе не переключает Steam. Белая точка указывает на подтверждённый активный аккаунт. Прочерк означает, что список ещё не загружен.
-
-**Что попадает в профиль.** GameJetty показывает только игры с подтверждённой личной или семейной лицензией этого аккаунта по последней выгрузке Steam. Если игра установлена на ПК, но у выбранного аккаунта нет подтверждённого доступа, в его списке её не будет. Если игра видима в общей библиотеке, она останется в разделах «Все игры» и «Установлено». Например, если одну игру установил первый аккаунт, второй увидит её у себя только при наличии собственной лицензии или доступа через Steam Family.
-
-Если Steam загружает, устанавливает, проверяет или удаляет игру, GameJetty отложит смену аккаунта. Дождитесь окончания операции или поставьте загрузку на паузу в Steam и повторите запуск. При выходе во время перезапуска клиента GameJetty дождётся его повторного открытия. Две копии GameJetty с одним каталогом данных используют одно окно.
-
-В разделе «Аккаунты» можно переименовать или скрыть профиль в GameJetty. Игры, доступные только скрытым профилям, исчезнут из библиотеки. Общие игры останутся у видимых профилей. Кнопка «Код друга» копирует в буфер обмена Windows код выбранного аккаунта без смены входа.
-
-### Обновление и сверка
-
-- **F5** перечитывает локальные данные, включая состояние установок. Для получения новых лицензий нажмите **Обновить игры** в разделе «Аккаунты».
-- Игры, скрытые в Steam, можно найти через **Фильтры → Скрытые в Steam**. Видимость учитывается отдельно для каждого профиля.
-- Для необязательной проверки создайте в Steam обычную коллекцию `GJCheck`. Выберите «Игры и программы», сбросьте поиск и фильтры и добавьте в неё весь видимый список. После обновления локального кэша нажмите F5 в GameJetty и откройте «Аккаунты».
-- GameJetty сверяет AppID из локальной коллекции `GJCheck` со списком, составленным по правилам клиента Steam. В этот список могут входить и установленные на ПК игры без подтверждённой лицензии аккаунта. Поэтому даже при полном совпадении в `GJCheck` число игр в профиле GameJetty может быть меньше. Коллекция не даёт прав доступа и не нужна для импорта. Обновляйте её вручную перед повторной проверкой. При нескольких одноимённых коллекциях результат не выводится.
-
-## Выбор аккаунта и запуск
-
-1. Откройте карточку игры. Выберите аккаунт в карточке или под обложкой. Галочка указывает выбор для игры, а «Сейчас в Steam» показывает текущий вход.
-2. Нажмите «Играть» или «Открыть». Если нужен другой аккаунт, проверьте игру и профиль в диалоге и нажмите «Продолжить». Сохранения и достижения могут различаться между аккаунтами.
-3. Для сохранённого входа GameJetty штатно перезапустит Steam. Если Steam запросит вход или Steam Guard, завершите их в клиенте. На вход отводится 100 секунд. Если активный профиль не совпал с выбранным, GameJetty не отправит команду запуска.
-
-До отправки команды можно нажать «Отменить запуск» или Esc. Уже начатый перезапуск Steam может завершиться. После отправки команды закрытие диалога не останавливает игру. При успехе сообщение закрывается автоматически.
-
-В общей библиотеке GameJetty запоминает выбор для каждого AppID. При первом запуске предлагается текущий доступный профиль или единственный подходящий. В разделе отдельного аккаунта используется только его доступ. Если сохранённый профиль скрыт или утратил доступ, потребуется новый выбор. Окончательное решение о доступе, включая наличие свободной семейной копии, принимает Steam.
-
-### Что меняется в Steam
-
-Перед сменой аккаунта GameJetty проверяет, не запущена ли игра или программа Steam, и запрашивает штатное завершение клиента. Принудительного закрытия нет. После выхода клиента GameJetty берёт имя сохранённого входа из `loginusers.vdf` и задаёт параметр `AutoLoginUser` в `HKCU\Software\Valve\Steam` для текущего пользователя Windows. Это может изменить профиль следующего входа в Steam. Выбранный аккаунт остаётся активным после запуска игры. Возможность автоматического входа зависит от настроек и версии Steam.
-
-## Установка, загрузки и удаление игр
-
-- **Установка.** Выберите аккаунт с доступом и нажмите «Установить». В режиме «Быстро» скачивание может начаться сразу, если найдена одна доступная папка библиотеки. При нескольких папках или ошибке чтения выберите диск в Steam.
-- **Загрузки.** Нажмите на строку прогресса внизу окна или откройте «Инструменты → Загрузки». Там видны очередь, объём, скорость и этапы установки. Для приостановки или отмены используйте «Загрузки Steam». Процент может меняться скачками. Скорость рассчитывается по изменениям счётчиков Steam, а оценка времени учитывает только скачивание. Распаковка и проверка файлов занимают дополнительное время.
-- **Удаление.** В карточке нажмите «Удалить» и проверьте название. В быстром режиме при активном профиле и одной установке **«Удалить с ПК» отправляет команду сразу после этого подтверждения**. Файлы игры общие для всех аккаунтов на ПК. Лицензия сохраняется, локальные модификации и несинхронизированные данные могут быть потеряны.
-- **Обновление статуса.** После завершения операции библиотека обновится автоматически. «Убрать ожидание» скрывает уведомление и не отменяет начатую операцию.
-
-По умолчанию включён режим «Быстро». Он использует команды клиента `+app_install` и `+app_uninstall` с числовым AppID. Поддержка зависит от сборки Steam. Если за 20 секунд нет ответа, проверьте очередь Steam. Если операция не началась, выберите «Настройки → Основные → Установка и удаление → Через Steam» для работы со штатными диалогами. GameJetty не повторяет запрос на удаление автоматически.
-
-## Интерфейс и настройки
-
-- **Библиотека.** Нажмите на обложку для просмотра карточки. При наведении появляется кнопка действия. Звезда добавляет игру в избранное. Создайте подборку кнопкой «+» у раздела «Коллекции», затем выберите «В коллекцию» в карточке. Карандаш позволяет переименовать или удалить подборку. Сами игры при этом сохраняются.
-- **Вид.** В меню «Вид» переключайтесь между сеткой и списком и меняйте размер обложек. Кнопка слева от поиска скрывает и возвращает боковую панель. В узком окне она открывает разделы поверх библиотеки. Начальный размер окна при масштабе 100% составляет 1280 × 800, если позволяет рабочая область.
-- **Быстрый запуск.** В «Настройки → Основные → Окно и запуск игр» выберите баннер, компактную строку или отключите этот блок. Он виден в сетке «Все игры». После запуска через Steam недавняя игра обновляется, когда клиент сообщает об активном приложении. Если Steam записал время только при выходе, вернитесь к окну GameJetty или нажмите F5.
-- **Внешний вид.** В настройках доступны тёмно-серая тема и OLED Black, шрифты Geist и Inter, компактные и стандартные отступы. Обложки загружаются из кэша Steam по мере прокрутки. Если есть только широкое изображение, при кадрировании могут обрезаться надписи по краям. Исходные файлы сохраняются.
-
-| Действие | Результат |
+| Keys | Action |
 | --- | --- |
-| Ctrl + K | Перейти к поиску по названию или AppID |
-| F5 | Обновить локальную библиотеку |
-| F10 | Открыть верхнее меню. Стрелки перемещают выбор, Enter выполняет команду |
-| Esc | Закрыть меню или диалог, очистить поиск |
-| «−» | Свернуть окно на панель задач |
-| «×» | По умолчанию скрыть окно в трей с сохранением поиска и позиции прокрутки |
-| Alt + F4 или «GameJetty → Выход» | Полностью закрыть приложение |
+| Ctrl+K · F5 | Search by name or AppID · rescan |
+| Ctrl+1 · Ctrl+2 · Ctrl+3 · Ctrl+4 | All · installed · favorites · not installed |
+| Ctrl+D · Ctrl+L | Downloads · switch grid/list |
+| Ctrl+, · Ctrl+Shift+P | Settings · privacy mode |
+| F10 · Esc | Application menu · dismiss |
 
-Щёлкните значок GameJetty в трее или повторно запустите тот же EXE, чтобы вернуть окно. Если трей недоступен, вместо скрытия окно сворачивается на панель задач. После успешного запуска игры GameJetty по умолчанию сворачивается на панель задач. Эти действия настраиваются в «Основных».
+Remap the first ten actions in **Settings → Shortcuts**. Privacy mode masks account names, avatars, friend codes and paths inside GameJetty. Game titles and collection names remain visible.
 
-Параметр «Сворачивать Steam в трей» управляет отдельно окном Steam. По умолчанию GameJetty пытается скрыть главное окно клиента при открытии и после подтверждённых действий. Чаты, запросы входа и подтверждения остаются открытыми. Если вы выбрали «Загрузки Steam», клиент останется на экране.
+## Local data and updates
 
-## Локальные данные и ограничения
+GameJetty stores settings, license snapshots, shortcuts and artwork under `%LOCALAPPDATA%\GameJetty`. No GameJetty account or analytics service is involved. Import uses Steam's `licenses_print` command. Steam can record the reply in its own log. Local formats and commands can change with Steam updates.
 
-GameJetty не запрашивает пароль или коды подтверждения, не извлекает токены и не редактирует файлы Steam. По умолчанию GameJetty не выполняет сетевых запросов. Исключение по вашему выбору — проверка обновлений на GitHub. Steam может подключаться к интернету и вести собственный журнал. Для просмотра и работы с коллекциями без команд Steam выберите **Настройки → Основные → Управление Steam → Только локально**.
+- For a read-only preview of your library run `GameJetty.exe --inspect-library`. For ongoing use without Steam commands or update checks, set **Settings → Steam → Steam controls → Local only**. Local EXEs and Steam itself can still access the network.
+- **Settings → About** checks GitHub Releases on request. Optional checks at startup are off by default and run at most once a day. GitHub receives ordinary connection metadata. GameJetty sends no account details or library to GitHub. Updates are installed manually.
+- Before upgrading, exit GameJetty from the tray and back up your data folder. Run the new installer or unpack the new portable copy separately. The Windows uninstaller keeps user data and games. Use **Settings → Data** for explicit cleanup.
 
-При импорте GameJetty проверяет активный SteamID и путь запущенного клиента, передаёт ему команду `+licenses_print` и читает добавленную часть `logs/console_log.txt`. Steam записывает в журнал ответ со сведениями о лицензиях. Импорт зависит от формата журнала, `appinfo` версии 42 и `packageinfo` версии 40. При ошибке предыдущая выгрузка остаётся на диске.
+See [data handling](PRIVACY.md), [security and known caveats](SECURITY.md), [performance tests](PERF.md) and [contributing](CONTRIBUTING.md). Please keep real Steam logs, IDs, folders and profile screenshots out of public issues.
 
-Учитываются активные пакеты, семейный доступ с отметкой `Family Group`, исключения `exfgls` и типы Game, Application и Demo. Личные и семейные списки могут пересекаться. В общем пакете 0 учитывается история запусков профиля, поэтому некоторые бесплатные игры без запусков могут отсутствовать. Клиент может вернуть неполный список. Отсутствие записи в нём само по себе не означает, что у вас нет лицензии.
-
-Файлы находятся в `%LOCALAPPDATA%\GameJetty` и доступны текущему пользователю Windows.
-
-| Файл | Содержимое |
-| --- | --- |
-| `steam-<SteamID>.json` | AppID, признак личного доступа, число семейных лицензий и количество нераспознанных записей |
-| `settings.json` | Настройки, выбранные для запуска аккаунты, скрытые профили и локальные названия |
-| `library.json` | Избранное, названия и состав коллекций |
-
-Скрытие профиля меняет его видимость в интерфейсе. Чтобы удалить сохранённые данные одного профиля, выберите «Настройки → Данные → Забыть…». Общее избранное и коллекции сохранятся. В этом же разделе можно посмотреть список AppID недоступного аккаунта. Подробнее в [описании данных](PRIVACY.md) и [проверках безопасности](SECURITY.md).
-
-## Обновление и удаление GameJetty
-
-В разделе «Настройки → О программе» можно проверить наличие стабильного релиза вручную или включить уведомления при запуске. Автоматическая проверка выключена по умолчанию и выполняется не чаще раза в сутки при открытии приложения. При наличии новой версии появляется уведомление. Откройте страницу релизов, чтобы выбрать файл самостоятельно. GameJetty не скачивает и не запускает установщики.
-
-Если при сборке не указан репозиторий, программа сообщает об этом без обращения к сети. Проверка также отключена в деморежиме, при просмотре библиотеки без записи и в режиме «Только локально».
-
-1. Выберите «GameJetty → Выход» и сохраните резервную копию папки `%LOCALAPPDATA%\GameJetty` в личном каталоге.
-2. Для обновления запустите новый установщик или распакуйте переносную версию в новую папку. Не запускайте две версии одновременно. Если установщик сообщает о занятом файле, проверьте, закрыто ли приложение в трее.
-3. Для удаления используйте раздел установленных приложений Windows или `Uninstall.exe` в каталоге установки. Для переносной версии достаточно убрать распакованные файлы. Удаление сохраняет пользовательские данные и игры. Если хотите удалить также настройки и списки, предварительно выберите «Настройки → Данные → Очистить…» и подтвердите действие.
-
-## Сборка из исходников
-
-Для Windows x64 нужны PowerShell 7, Rust stable с целевой платформой `x86_64-pc-windows-gnu`, MinGW-w64 и `windres`. Проект использует Rust 2024 и Iced 0.14. При первой сборке Cargo загружает зависимости.
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
-./build-release.ps1
-.\target\release\GameJetty.exe --demo
-```
-
-### Проверки
-
-`./verify.ps1` выполняет проверки кода, тесты, сборку Release, проверку трея и прокрутки. Для проверки интерфейса нужен свободный рабочий стол. Тест прокрутки перемещает указатель и возвращает его на прежнее место. Параметр `-NoWindow` пропускает проверки с окном. Флаг `-LocalSteam` дополнительно читает локальную библиотеку Steam без вывода имён профилей.
-
-```powershell
-./verify.ps1 -MotionRuns 3
-./check-motion.ps1 -File ./target/release/GameJetty.exe -Runs 3 -MinFrames 30
-./measure.ps1 -Games 300 -Csv memory-300.csv
-./check-budget.ps1 -Csv memory-300.csv
-```
-
-Для отдельной проверки прокрутки нужен масштаб Windows 100% и место для окна 1440 × 880. Показатели Down и Up отражают число изменений изображения за 1,2 секунды, а не частоту кадров. Параметр `-LocalLibrary` проверяет прокрутку локальной библиотеки в режиме просмотра. Для демонстрации очереди запустите `GameJetty.exe --demo --downloads`. Методика замеров памяти и загрузки процессора приведена в [PERF.md](PERF.md) в исходниках.
-
-### Установщик и архивы
-
-Для сборки с проверкой обновлений задайте переменную окружения `GAMEJETTY_REPOSITORY` до запуска Cargo. Значение должно содержать владельца и имя проекта на GitHub в формате `owner/repo`. Используйте только репозиторий, где опубликованы стабильные релизы этой сборки. Версии сравниваются по трём числам в теге, например `v1.0.0`. Без переменной сетевые запросы к GitHub отключены.
-
-Для упаковки требуются чистая рабочая копия Git, PowerShell 7.2+, Rust с компонентом `rust-docs`, NSIS 3.13 и cargo-about 0.9.3. Перед автономной сборкой выполните `cargo fetch --locked`. После обновления зависимостей пересоздайте уведомления командой `./tools/notices.ps1` и проверьте результат перед фиксацией.
-
-```powershell
-./package.ps1 -OutputDir ../dist -Makensis makensis.exe -CargoAbout cargo-about
-```
-
-Для проверки установки, обновления и удаления в изолированном каталоге укажите путь к EXE предыдущей версии в `-PreviousExe`. Флаг `-CheckApp` дополнительно проверяет первый запуск с пустой папкой данных.
-
-```powershell
-./installer/test.ps1 -InputDir ../dist/GameJetty-v0.9.7 -PreviousExe ../previous/GameJetty.exe -Version 0.9.7 -CheckApp
-```
-
-## Состав поставки
-
-В деморежиме используются вымышленные игры и собственные иллюстрации. Генератор находится в `examples/demo_art.rs`. Снимки профилей и обложки настоящих игр в архивы не входят.
-
-Условия лицензий зависимостей приведены в [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Шрифты Geist и Inter распространяются по SIL OFL 1.1. Тексты лицензий находятся в файлах `Geist-OFL.txt` и `OFL.txt` в папке приложения, а в исходниках — в `assets`. В двоичный комплект также входит `COPYRIGHT-library.html` из поставки Rust.
-
-GameJetty — независимый проект, не связанный с Valve.
+GameJetty is an independent project by [Waytemlolka](https://github.com/Waytemlolka). Valve does not sponsor or endorse it. [Third-party notices](THIRD-PARTY-NOTICES.txt) cover bundled dependencies. Geist and Inter use the SIL Open Font License 1.1.
