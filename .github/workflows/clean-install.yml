@@ -57,6 +57,19 @@ jobs:
 
           Add-Type -AssemblyName UIAutomationClient
           Add-Type -AssemblyName UIAutomationTypes
+          # On a hosted desktop NSIS exposes the button but not UIA InvokePattern.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WizardButton {
+              [DllImport("user32.dll")]
+              private static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+              public static bool Click(IntPtr button) {
+                  const uint BM_CLICK = 0x00F5;
+                  return PostMessageW(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+              }
+          }
+          '@
           function Invoke-SetupButton([Diagnostics.Process]$Process, [string]$Label) {
               $limit = [datetime]::UtcNow.AddSeconds(45)
               do {
@@ -70,7 +83,9 @@ jobs:
                       if ($c.ProcessId -eq $Process.Id -and $c.AutomationId -eq '1' -and $c.ClassName -eq 'Button' -and
                           $c.Name.Replace('&','') -eq $Label -and !$c.IsOffscreen -and $c.IsEnabled) {
                           "PASS | Visible wizard button $Label"
-                          $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                          if (!$c.NativeWindowHandle -or ![WizardButton]::Click([IntPtr]$c.NativeWindowHandle)) {
+                              throw "Unable to press $Label in the installer"
+                          }
                           return
                       }
                   }
