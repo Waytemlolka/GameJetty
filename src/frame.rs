@@ -1,10 +1,11 @@
 //! Native hit testing for the single, borderless Windows window.
 //! Windows handles dragging, double click, snap and resize loops.
+use std::sync::OnceLock;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
     UI::{
-        HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -13,6 +14,30 @@ pub const HEIGHT: u32 = 34;
 pub const GRIP: i32 = 24;
 pub const BUTTON: u32 = 46;
 pub const MENUS: [u32; 4] = [130, 52, 112, 82];
+
+type DpiQuery = unsafe extern "system" fn(HWND) -> u32;
+
+// Early Windows 10 builds lack GetDpiForWindow. Cache absence as well as success.
+fn dpi_query() -> Option<DpiQuery> {
+    static QUERY: OnceLock<Option<DpiQuery>> = OnceLock::new();
+    // SAFETY: user32 is already imported for the lifetime of this process.
+    // The exported GetDpiForWindow function has the DpiQuery signature.
+    *QUERY.get_or_init(|| unsafe {
+        let module = GetModuleHandleW(windows_sys::w!("user32.dll"));
+        if module.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(module, windows_sys::s!("GetDpiForWindow"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            DpiQuery,
+        >(proc))
+    })
+}
+
+fn hit_test_dpi(dpi: Option<u32>) -> i32 {
+    dpi.filter(|&value| value != 0).unwrap_or(96) as i32
+}
 
 // Window and monitor rectangles are both in physical screen coordinates.
 // A negative origin is valid on a monitor left of or above the primary one.
@@ -114,7 +139,7 @@ unsafe extern "system" fn procedure(
             if windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p) != 0
                 && GetClientRect(hwnd, &mut r) != 0
             {
-                let dpi = GetDpiForWindow(hwnd).max(1) as i32;
+                let dpi = hit_test_dpi(dpi_query().map(|query| query(hwnd)));
                 let unit = |v: i32| v * 96 / dpi;
                 return hit(
                     unit(p.x),
@@ -200,6 +225,12 @@ mod tests {
             right,
             bottom,
         }
+    }
+    #[test]
+    fn hit_test_uses_default_dpi_for_missing_or_failed_query() {
+        assert_eq!(hit_test_dpi(None), 96);
+        assert_eq!(hit_test_dpi(Some(0)), 96);
+        assert_eq!(hit_test_dpi(Some(144)), 144);
     }
     #[test]
     fn initial_window_fits_work_area_at_different_display_scales() {

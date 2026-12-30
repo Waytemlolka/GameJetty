@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "gamejetty"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "iced",
  "image",
@@ -687,7 +687,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ttf-parser",
- "windows",
  "windows-sys 0.59.0",
  "winreg",
 ]

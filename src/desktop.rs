@@ -87,10 +87,14 @@ impl Operation<f32> for Scroll {
 }
 impl App {
     pub fn boot() -> (Self, Task<Msg>) {
-        let bridge = notification::connect();
-        if matches!(bridge, notification::Instance::Activated) {
-            return (Self::default(), iced::exit());
-        }
+        let bridge = match notification::connect() {
+            notification::Instance::Activated => return (Self::default(), iced::exit()),
+            notification::Instance::Busy => {
+                crate::bootstrap::busy();
+                return (Self::default(), iced::exit());
+            }
+            bridge => bridge,
+        };
         let (mut app, initial) = Self::start();
         let receiver = match bridge {
             notification::Instance::Primary(active, events) => {
@@ -114,6 +118,7 @@ impl App {
             && !app.save_error
             && app.desktop.bridge.as_ref().is_some_and(|b| b.place());
         let window = if parked {
+            crate::bootstrap::ready();
             Task::none()
         } else {
             app.show_library()
@@ -235,6 +240,7 @@ impl App {
         if self.window != Some(id) {
             return Task::none();
         }
+        crate::bootstrap::ready();
         let fallback = if installed {
             Task::none()
         } else {

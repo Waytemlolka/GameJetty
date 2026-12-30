@@ -8,13 +8,14 @@ use std::{
     mem::{size_of, zeroed},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::mpsc::sync_channel,
+    sync::mpsc::{RecvTimeoutError, sync_channel},
     thread,
     time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM,
+        LRESULT, POINT, WPARAM,
     },
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{Shell::*, WindowsAndMessaging::*},
@@ -52,6 +53,7 @@ pub enum Placement {
 pub enum Instance {
     Primary(Bridge, UnboundedReceiver<Event>),
     Activated,
+    Busy,
     Unavailable,
 }
 pub struct Bridge {
@@ -177,8 +179,14 @@ pub fn connect() -> Instance {
 }
 
 fn connect_with_key(name: String) -> Instance {
+    enum Ready {
+        Window(usize),
+        Activated,
+        Busy,
+    }
     let (events, input) = mpsc::unbounded();
-    let (ready, result) = sync_channel(1);
+    // A late worker must not enter its message loop after startup timed out.
+    let (ready, result) = sync_channel(0);
     let choices = SharedMenu::default();
     let for_icon = choices.clone();
     let worker = thread::Builder::new()
@@ -191,12 +199,18 @@ fn connect_with_key(name: String) -> Instance {
             unsafe {
                 let mutex = CreateMutexW(null(), 0, lock.as_ptr());
                 if mutex.is_null() {
+                    // Another instance may own the mutex at a higher privilege level.
+                    if GetLastError() == ERROR_ACCESS_DENIED {
+                        let _ = ready.send(Ready::Busy);
+                    }
                     return;
                 }
                 if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let mut status = Ready::Busy;
                     for _ in 0..40 {
                         let old = FindWindowW(class.as_ptr(), null());
                         if !old.is_null() && PostMessageW(old, WAKE, 0, 0) != 0 {
+                            status = Ready::Activated;
                             break;
                         }
                         thread::sleep(Duration::from_millis(25));
@@ -204,7 +218,7 @@ fn connect_with_key(name: String) -> Instance {
                     CloseHandle(mutex);
                     // Even when the first window cannot be woken, its mutex
                     // forbids starting a second writer via the tray fallback.
-                    let _ = ready.send(0usize);
+                    let _ = ready.send(status);
                     return;
                 }
                 let module = GetModuleHandleW(null());
@@ -241,7 +255,7 @@ fn connect_with_key(name: String) -> Instance {
                     null(),
                 );
                 if !hwnd.is_null() {
-                    if ready.send(hwnd as usize).is_ok() {
+                    if ready.send(Ready::Window(hwnd as usize)).is_ok() {
                         let mut msg: MSG = zeroed();
                         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                             TranslateMessage(&msg);
@@ -258,9 +272,10 @@ fn connect_with_key(name: String) -> Instance {
     let Ok(worker) = worker else {
         return Instance::Unavailable;
     };
-    match result.recv() {
-        Ok(0) => Instance::Activated,
-        Ok(hwnd) => Instance::Primary(
+    match result.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ready::Busy) | Err(RecvTimeoutError::Timeout) => Instance::Busy,
+        Ok(Ready::Activated) => Instance::Activated,
+        Ok(Ready::Window(hwnd)) => Instance::Primary(
             Bridge {
                 hwnd,
                 choices,
@@ -268,7 +283,7 @@ fn connect_with_key(name: String) -> Instance {
             },
             input,
         ),
-        Err(_) => Instance::Unavailable,
+        Err(RecvTimeoutError::Disconnected) => Instance::Unavailable,
     }
 }
 
@@ -626,7 +641,7 @@ mod tests {
         let second = connect_with_key(name);
         // SAFETY: only the handle returned above is closed here.
         unsafe { CloseHandle(mutex) };
-        assert!(matches!(second, Instance::Activated));
+        assert!(matches!(second, Instance::Busy));
     }
 
     #[test]

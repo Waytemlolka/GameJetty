@@ -6,16 +6,20 @@
 
 ## Get started
 
-GameJetty v1.0.0 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
+GameJetty v1.0.1 targets 64-bit Windows 10 and 11. Use the desktop Steam client to import licenses, switch accounts and run Steam games.
 
-1. Choose `GameJetty-v1.0.0-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v1.0.0-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
+1. Choose `GameJetty-v1.0.1-Setup.exe` for a per-user installation with a Start menu shortcut, or extract `GameJetty-v1.0.1-portable.zip` into a new folder. Both use the same local data. The builds are unsigned. Compare the SHA-256 hash of your download with `SHA256SUMS.txt`.
 2. **Sign in to Steam**. In the first-run tour or **GameJetty → Accounts**, choose **Import games**. Repeat once for each account with that account signed in. Import can include games you haven't installed.
 3. Pick a game in **All games**. Use the menu under its cover to select an account, then click **Play**. Confirm if Steam needs to restart on another account. Complete any sign-in or Steam Guard prompt in Steam.
 4. Bought a game or changed family membership? Choose **Accounts → Refresh games** on the active account. **F5** rereads the local library and saved reports. It does not request new licenses.
 
 ```powershell
-Get-FileHash .\GameJetty-v1.0.0-Setup.exe -Algorithm SHA256
+Get-FileHash .\GameJetty-v1.0.1-Setup.exe -Algorithm SHA256
 ```
+
+**Window won’t open?** Try compatibility mode, which draws the interface using the CPU. If GameJetty is running in the tray, quit it first. After the installer finishes, hold **Shift** while opening `GameJetty.exe`. For the portable version, open PowerShell in the extracted folder and run `.\GameJetty.exe --software`.
+
+If the problem persists, share only the `GJ-...` error code if shown, your Windows version and your graphics card model. Keep profile details private.
 
 ## Filter a single account
 

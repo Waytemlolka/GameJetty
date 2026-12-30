@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod bootstrap;
 mod i18n;
 mod releases;
 mod updates;
@@ -59,62 +60,22 @@ fn render(app: &App, _: window::Id) -> iced::Element<'_, Msg> {
     app.view().map(move |msg| msg.bind_revision(revision))
 }
 
-static LOCAL_RENDERER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 fn client_process(exe: &std::path::Path) -> std::process::Command {
-    let mut command = std::process::Command::new(exe);
-    if LOCAL_RENDERER.load(std::sync::atomic::Ordering::Relaxed) {
-        command.env_remove("WGPU_BACKEND");
-    }
-    command
-}
-#[test]
-fn leave_other_backends_available_when_dx12_is_missing_or_overridden() {
-    assert_eq!(renderer_override(None, None, || true), Some("dx12"));
-    assert_eq!(renderer_override(None, None, || false), None);
-    assert_eq!(
-        renderer_override(Some("vulkan".as_ref()), None, || panic!()),
-        None
-    );
-    assert_eq!(
-        renderer_override(None, Some("tiny-skia".as_ref()), || panic!()),
-        None
-    );
-}
-fn renderer_override(
-    wgpu: Option<&std::ffi::OsStr>,
-    iced: Option<&std::ffi::OsStr>,
-    available: impl FnOnce() -> bool,
-) -> Option<&'static str> {
-    (wgpu.is_none() && iced.is_none() && available()).then_some("dx12")
+    bootstrap::client_process(exe)
 }
 
-fn dx12_available() -> bool {
-    use windows::Win32::Graphics::{
-        Direct3D::D3D_FEATURE_LEVEL_11_0,
-        Direct3D12::{D3D12CreateDevice, ID3D12Device},
-    };
-    // SAFETY: a null output pointer checks support on the default adapter
-    // without creating a device. S_FALSE is a successful capability check.
-    unsafe {
-        D3D12CreateDevice::<_, ID3D12Device>(None, D3D_FEATURE_LEVEL_11_0, std::ptr::null_mut())
-            .is_ok()
-    }
-}
-
-fn main() -> iced::Result {
-    // When the adapter fails the DX12 probe let wgpu try its other drivers.
-    if let Some(renderer) = renderer_override(
-        std::env::var_os("WGPU_BACKEND").as_deref(),
-        std::env::var_os("ICED_BACKEND").as_deref(),
-        dx12_available,
-    ) {
-        // SAFETY: setting an environment variable is safe on Windows only.
-        unsafe {
-            std::env::set_var("WGPU_BACKEND", renderer);
-            LOCAL_RENDERER.store(true, std::sync::atomic::Ordering::Relaxed);
+fn main() -> std::process::ExitCode {
+    bootstrap::configure();
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            bootstrap::failed(&error);
+            std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn run() -> iced::Result {
     iced::daemon(App::boot, App::update, render)
         .title(|app: &App, _| {
             if app.local.is_some() {
