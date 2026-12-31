@@ -1,0 +1,589 @@
+name: Clean installation of GameJetty 1.0.3
+on:
+  push:
+    branches: [test/clean-install-1.0.3]
+
+permissions: {}
+jobs:
+  install:
+    if: github.repository == 'Waytemlolka/GameJetty' && github.ref == 'refs/heads/test/clean-install-1.0.3'
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [direct, assistant, portable, upgrade]
+    runs-on: windows-2025
+    timeout-minutes: 7
+    # GitHub requires push access to list drafts. Expose the token only to
+    # release GETs. No checkout, third-party actions or artifact uploads.
+    permissions:
+      contents: write
+    env:
+      OLD_SHA: 'e11bae9d1acad77a640957b90d0a5db3f2c63a6e5fb1636a00b6045fde95bc57'
+      ROUTE: ${{ matrix.route }}
+      PORTABLE_SHA256: '6E4B0ECD70E3E9401B803D9556699D061EB76984EE4F63AC7673C1B22FDF1984'
+      SETUP_SHA256: 'F268FB15935A16369533E491FE1B5888BBBE408CE37B0FFCAC3B477CAE125B10'
+      HELPER_SHA256: 'A842B27E36B4C54E633C1743FE25A9B971CB0A4103B2D707500E7E513033E4BF'
+      EXE_SHA256: '2EE3F7507D8F5EEB10CC9F7B0A1BECB10C2A2361AF1ACE90539B192ED542B841'
+    steps:
+      - name: Fetch the pinned draft files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if (Get-ChildItem -Force) { throw 'Expected an empty workspace' }
+          $api = 'https://api.github.com/repos/Waytemlolka/GameJetty/releases'
+          $files = @{ 'GameJetty-v1.0.3-Setup.exe' = $env:SETUP_SHA256 }
+          if ($env:ROUTE -eq 'portable') {
+              $files = @{ 'GameJetty-v1.0.3-portable.zip' = $env:PORTABLE_SHA256 }
+          }
+          if ($env:ROUTE -eq 'assistant') {
+              $files['GameJetty-v1.0.3-Setup-Check.exe'] = $env:HELPER_SHA256
+          }
+          if ($env:ROUTE -eq 'upgrade') {
+              $files['GameJetty-v1.0.2-Setup.exe'] = $env:OLD_SHA
+          }
+          $headers = @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              Accept = 'application/vnd.github+json'
+              'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $releases = Invoke-RestMethod -Uri "$($api)?per_page=100" -Headers $headers -TimeoutSec 30
+          $draft = @($releases | Where-Object { $_.draft -and $_.tag_name -ceq 'v1.0.3' })
+          if ($draft.Count -ne 1) { throw 'Expected one unpublished v1.0.3 release' }
+          $headers.Accept = 'application/octet-stream'
+          foreach ($name in $files.Keys) {
+              $release = $draft[0]
+              if ($name -eq 'GameJetty-v1.0.2-Setup.exe') {
+                  $release = $releases | Where-Object { !$_.draft -and $_.tag_name -ceq 'v1.0.2' }
+              }
+              $asset = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
+              if ($asset.Count -ne 1) { throw "Missing or ambiguous asset $name" }
+              $id = [long]$asset[0].id
+              try {
+                  Invoke-WebRequest -Uri "$api/assets/$id" -Headers $headers -OutFile $name -TimeoutSec 90
+              } catch {
+                  throw "Could not download $name"
+              }
+              if ((Get-FileHash -LiteralPath $name).Hash -ne $files[$name]) { throw "Unexpected checksum for $name" }
+              "PASS | Downloaded and verified $name"
+          }
+
+      - name: Verify upgrade from v1.0.2, preserve library data and restart
+        if: matrix.route == 'upgrade'
+        shell: pwsh
+        run: |
+          & {
+              # Fresh Windows Actions worker only. Before this step, the workflow has
+              # fetched only two installers with pinned digests. No repository checkout.
+              param(
+                  [Parameter(Mandatory)][string]$OldSha,
+                  [Parameter(Mandatory)][string]$NewSha,
+                  [Parameter(Mandatory)][string]$ExeSha
+              )
+              $ErrorActionPreference='Stop'
+              if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'Waytemlolka/GameJetty'){throw 'Only for a fresh GameJetty Windows test runner'}
+              if ($env:GH_TOKEN -or $env:GITHUB_TOKEN){throw 'Unexpected API token'}
+              $old=Join-Path $PWD 'GameJetty-v1.0.2-Setup.exe'
+              $setup=Join-Path $PWD 'GameJetty-v1.0.3-Setup.exe'
+              $homeDir=Join-Path $env:LOCALAPPDATA 'Programs\GameJetty'
+              $data=Join-Path $env:LOCALAPPDATA 'GameJetty'
+              $exe=Join-Path $homeDir 'GameJetty.exe'
+              $link=Join-Path ([Environment]::GetFolderPath('Programs')) 'GameJetty.lnk'
+              $key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameJetty'
+              if ((Get-FileHash $old).Hash -ne $OldSha -or (Get-FileHash $setup).Hash -ne $NewSha){throw 'Unexpected setup payload'}
+              foreach ($path in $data,$link,$homeDir,$key){if(Test-Path -LiteralPath $path){throw 'Dirty system'}}
+              if(Get-Process GameJetty -ErrorAction SilentlyContinue){throw 'Existing GameJetty instance'}
+              function Start-GJUpdateTest([string]$Path,[string[]]$Arguments){
+                  $info=[Diagnostics.ProcessStartInfo]::new($Path)
+                  $info.WorkingDirectory=Split-Path -Parent $Path
+                  $info.UseShellExecute=$false
+                  $info.Environment['PATH']="$env:SystemRoot\System32;$env:SystemRoot"
+                  foreach($argument in $Arguments){$info.ArgumentList.Add($argument)}
+                  [Diagnostics.Process]::Start($info)
+              }
+              function Wait-GJUpdateWindow([Diagnostics.Process]$App){
+                  $limit=[DateTime]::UtcNow.AddSeconds(25)
+                  do{
+                      Start-Sleep -Milliseconds 200
+                      $App.Refresh()
+                      if ($App.HasExited -or [DateTime]::UtcNow -gt $limit){throw 'Expected GameJetty window'}
+                  }until($App.MainWindowTitle -eq 'GameJetty' -and $App.Responding -and $App.Path -eq $exe)
+              }
+              function Confirm-GJVersion([string]$Version){
+                  if((Get-ItemPropertyValue $key DisplayVersion) -ne $Version -or (Get-Item $exe).VersionInfo.ProductVersion -ne $Version -or
+                     (Get-ItemPropertyValue $key InstallLocation) -ne $homeDir -or
+                     (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -ne $exe){
+                      throw "Unexpected installation for version $Version"
+                  }
+              }
+              $install=Start-GJUpdateTest $old @('/S')
+              if(!$install.WaitForExit(30000) -or $install.ExitCode -ne 0){throw 'Previous installer failed'}
+              Confirm-GJVersion '1.0.2'
+              'PASS | Installed public 1.0.2'
+              $null=New-Item -ItemType Directory -Path $data
+              $probe=Join-Path $data 'library.json'
+              [IO.File]::WriteAllText($probe,'{"favorites":[570],"collections":[]}')
+              $initial=(Get-FileHash $probe).Hash
+              $before=(Get-FileHash $exe).Hash
+              $rejected=Start-GJUpdateTest $setup @('/S','/GJUPDATE=1.0.1','/GJPID=2147483644')
+              if(!$rejected.WaitForExit(25000) -or $rejected.ExitCode -eq 0 -or (Get-FileHash $exe).Hash -ne $before){throw 'Wrong base was accepted'}
+              Confirm-GJVersion '1.0.2'
+              'PASS | Wrong base rejected without changing installation'
+              $caller=Start-GJUpdateTest $exe @()
+              Wait-GJUpdateWindow $caller
+              $up=Start-GJUpdateTest $setup @('/GJUPDATE=1.0.2',"/GJPID=$($caller.Id)")
+              if ($up.WaitForExit(1500) -or (Get-FileHash $exe).Hash -ne $before){throw 'Caller was not awaited'}
+              if (!$caller.CloseMainWindow() -or !$caller.WaitForExit(12000) -or $caller.ExitCode -ne 0){throw 'Old process did not close normally'}
+              if (!$up.WaitForExit(45000) -or $up.ExitCode -ne 0){throw 'Update failed'}
+              Confirm-GJVersion '1.0.3'
+              if ((Get-FileHash $exe).Hash -ne $ExeSha -or (Get-FileHash $probe).Hash -ne $initial){throw 'Wrong executable or user data changed'}
+              'PASS | Setup waited for exit, installed verified 1.0.3 and preserved user data'
+              $limit=[datetime]::UtcNow.AddSeconds(25)
+              do {
+                  Start-Sleep -Milliseconds 150
+                  $apps=@(Get-Process GameJetty -ErrorAction SilentlyContinue)
+              }while(!$apps.Count -and [DateTime]::UtcNow -lt $limit)
+              if($apps.Count -ne 1 -or $apps[0].Id -eq $caller.Id){throw 'Expected one new process'}
+              $launched=$apps[0]
+              $null=$launched.Handle
+              Wait-GJUpdateWindow $launched
+              if(!$launched.CloseMainWindow() -or !$launched.WaitForExit(15000) -or $launched.ExitCode -ne 0){throw 'Failed to close updated process'}
+              'PASS | Automatic relaunch, responsive window and clean exit'
+          } -OldSha $env:OLD_SHA -NewSha $env:SETUP_SHA256 -ExeSha $env:EXE_SHA256
+
+      - name: Test standalone portable launch in a Unicode path
+        if: matrix.route == 'portable'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GH_TOKEN -or $env:GITHUB_TOKEN) { throw 'Unexpected token in the portable step' }
+          $archive = Join-Path $PWD 'GameJetty-v1.0.3-portable.zip'
+          if (@(Get-ChildItem -Force).Count -ne 1 -or (Get-FileHash -LiteralPath $archive).Hash -ne $env:PORTABLE_SHA256) {
+              throw 'Expected only the verified portable zip'
+          }
+          if ((Test-Path "$env:LOCALAPPDATA\GameJetty") -or (Test-Path "$env:LOCALAPPDATA\Programs\GameJetty") -or
+              (Get-Process -Name GameJetty -ErrorAction SilentlyContinue)) { throw 'Expected a fresh system' }
+          $dir = Join-Path $PWD 'Игры GameJetty'
+          Expand-Archive -LiteralPath $archive -DestinationPath $dir
+          $exe = Join-Path $dir 'GameJetty.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $env:EXE_SHA256) { throw 'Unexpected executable' }
+          $start = [Diagnostics.ProcessStartInfo]::new($exe)
+          $start.WorkingDirectory = $dir
+          $start.UseShellExecute = $false
+          $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+          $app = [Diagnostics.Process]::Start($start)
+          $limit = [datetime]::UtcNow.AddSeconds(45)
+          do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw 'Portable closed before first window' }
+          } while ($app.MainWindowTitle -ne 'GameJetty' -and [datetime]::UtcNow -lt $limit)
+          Start-Sleep -Seconds 3
+          $app.Refresh()
+          if ($app.HasExited -or !$app.Responding -or $app.MainWindowTitle -ne 'GameJetty') { throw 'No responsive portable window' }
+          if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Portable exit failed' }
+          'PASS | Portable only, no installation or previous data, Unicode path, responsive first window, clean exit'
+
+      - name: Verify the wizard, default first launch and software renderer
+        if: matrix.route == 'direct' || matrix.route == 'assistant'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GH_TOKEN -or $env:GITHUB_TOKEN) { throw 'Unexpected token in the install step' }
+          $setup = Join-Path $PWD 'GameJetty-v1.0.3-Setup.exe'
+          $helper = Join-Path $PWD 'GameJetty-v1.0.3-Setup-Check.exe'
+          $expected = if ($env:ROUTE -eq 'assistant') { 2 } else { 1 }
+          if (@(Get-ChildItem -Force).Count -ne $expected -or (Get-FileHash -LiteralPath $setup).Hash -ne $env:SETUP_SHA256) {
+              throw 'Unexpected workspace contents or installer checksum'
+          }
+          if ($env:ROUTE -eq 'assistant' -and (Get-FileHash -LiteralPath $helper).Hash -ne $env:HELPER_SHA256) {
+              throw 'Unexpected assistant checksum'
+          }
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\GameJetty'
+          $data = Join-Path $env:LOCALAPPDATA 'GameJetty'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameJetty'
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'GameJetty.lnk'
+          $exe = Join-Path $install 'GameJetty.exe'
+          foreach ($path in $install, $data, $key, $link) {
+              if (Test-Path -LiteralPath $path) { throw 'Existing installation or application data' }
+          }
+          if (Get-Process -Name GameJetty -ErrorAction SilentlyContinue) { throw 'GameJetty is already running' }
+          'PASS | No source checkout, previous installation, shortcut or user data'
+
+          function Start-GameJettyCheck([string]$Path, [string]$Argument) {
+              $s = [Diagnostics.ProcessStartInfo]::new($Path)
+              $s.WorkingDirectory = Split-Path -Parent $Path
+              $s.UseShellExecute = $false
+              $s.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+              foreach ($v in 'GH_TOKEN','GITHUB_TOKEN','ACTIONS_RUNTIME_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+                             'CARGO_HOME','RUSTUP_HOME','RUSTC','CARGO_TARGET_DIR','RUSTFLAGS','ICED_BACKEND','WGPU_BACKEND') {
+                  $null = $s.Environment.Remove($v)
+              }
+              if ($Argument) {
+                  $clean = Join-Path $env:RUNNER_TEMP 'GameJetty-software-first-run'
+                  $null = New-Item -ItemType Directory -Path $clean
+                  $s.Environment['LOCALAPPDATA'] = $clean
+                  $s.ArgumentList.Add($Argument)
+              }
+              [Diagnostics.Process]::Start($s)
+          }
+
+          function Wait-GameJettyWindow([Diagnostics.Process]$Process, [string]$Title) {
+              $limit = [datetime]::UtcNow.AddSeconds(45)
+              do {
+                  Start-Sleep -Milliseconds 200
+                  $Process.Refresh()
+                  if ($Process.HasExited) { throw ('Exited before window, code 0x{0:X8}' -f $Process.ExitCode) }
+                  if ($Process.MainWindowHandle -and $Process.MainWindowTitle -like $Title) { return }
+              } while ([datetime]::UtcNow -lt $limit)
+              throw "Window timeout for $Title"
+          }
+
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          # On a hosted desktop NSIS exposes the button but not UIA InvokePattern.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WizardButton {
+              [DllImport("user32.dll")]
+              private static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+              [DllImport("user32.dll")]
+              private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+              public static bool Checked(IntPtr button) {
+                  const uint BM_GETCHECK = 0x00F0;
+                  return SendMessageW(button, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero).ToInt64() == 1;
+              }
+              public static bool Click(IntPtr button) {
+                  const uint BM_CLICK = 0x00F5;
+                  return PostMessageW(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+              }
+          }
+          '@
+          function Invoke-SetupButton([Diagnostics.Process]$Process, [string]$Label) {
+              $limit = [datetime]::UtcNow.AddSeconds(45)
+              do {
+                  Start-Sleep -Milliseconds 250
+                  $Process.Refresh()
+                  if ($Process.HasExited) { throw "Wizard exited before $Label, code $($Process.ExitCode)" }
+                  if (!$Process.MainWindowHandle) { continue }
+                  $window = [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+                  $items = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+                  foreach ($item in $items) {
+                      $c = $item.Current
+                      if ($c.ProcessId -eq $Process.Id -and $c.AutomationId -eq '1' -and $c.ClassName -eq 'Button' -and
+                          $c.Name.Replace('&','') -eq $Label -and !$c.IsOffscreen -and $c.IsEnabled) {
+                          if ($Label -eq 'Finish') {
+                              $launch = @($items | Where-Object {
+                                  $control = $_.Current
+                                  $control.ProcessId -eq $Process.Id -and $control.ClassName -eq 'Button' -and
+                                      $control.Name.Replace('&','') -eq 'Launch GameJetty' -and !$control.IsOffscreen -and
+                                      $control.IsEnabled -and $control.NativeWindowHandle
+                              })
+                              if (!$launch.Count) { break }
+                              if ($launch.Count -ne 1 -or ![WizardButton]::Checked([IntPtr]$launch[0].Current.NativeWindowHandle)) {
+                                  throw 'Expected Launch GameJetty to be checked by default'
+                              }
+                              if ((Get-FileHash -LiteralPath $exe).Hash -ne $env:EXE_SHA256) {
+                                  throw 'Unexpected installed executable'
+                              }
+                              if ((Test-Path -LiteralPath $data) -or (Get-Process -Name GameJetty -ErrorAction SilentlyContinue)) {
+                                  throw 'GameJetty ran before Finish'
+                              }
+                              'PASS | Launch option checked and installed binary verified before first run'
+                          }
+                          "PASS | Visible wizard button $Label"
+                          if (!$c.NativeWindowHandle -or ![WizardButton]::Click([IntPtr]$c.NativeWindowHandle)) {
+                              throw "Unable to press $Label in the installer"
+                          }
+                          return
+                      }
+                  }
+              } while ([datetime]::UtcNow -lt $limit)
+              throw "Missing wizard button $Label"
+          }
+
+          function Start-VerifiedWizard {
+              $setupName = [IO.Path]::GetFileNameWithoutExtension($setup)
+              if (Get-Process -Name $setupName -ErrorAction SilentlyContinue) { throw 'Setup is already running' }
+              $check = Start-GameJettyCheck $helper
+              Wait-GameJettyWindow $check 'GameJetty 1.0.3'
+              $dialog = [Windows.Automation.AutomationElement]::FromHandle($check.MainWindowHandle)
+              if ($check.Path -ne $helper -or $dialog.Current.ProcessId -ne $check.Id -or
+                  $dialog.Current.ClassName -ne '#32770' -or $dialog.Current.Name -cne 'GameJetty 1.0.3') {
+                  throw 'Unexpected assistant window'
+              }
+              $controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+              $prompt = 'GameJetty-v1.0.3-Setup.exe The SHA-256 checksum matches. Open the setup wizard?'
+              $messages = @($controls | Where-Object {
+                  $c = $_.Current
+                  $c.ProcessId -eq $check.Id -and $c.ClassName -eq 'Static' -and
+                      ($c.Name -replace '\s+', ' ').Trim() -ceq $prompt
+              })
+              $yes = @($controls | Where-Object {
+                  $c = $_.Current
+                  $c.ProcessId -eq $check.Id -and $c.ClassName -eq 'Button' -and $c.AutomationId -eq '6' -and
+                      $c.Name.Replace('&','') -ceq 'Yes' -and !$c.IsOffscreen -and $c.IsEnabled -and $c.NativeWindowHandle
+              })
+              if ($messages.Count -ne 1 -or $yes.Count -ne 1) { throw 'Expected verified file and Yes button' }
+              if (![WizardButton]::Click([IntPtr]$yes[0].Current.NativeWindowHandle)) { throw 'Could not confirm setup' }
+              if (!$check.WaitForExit(20000) -or $check.ExitCode -ne 0) { throw 'Assistant did not report success' }
+              $started = @(Get-Process -Name $setupName -ErrorAction SilentlyContinue)
+              if ($started.Count -ne 1 -or $started[0].Path -ne $setup) { throw 'Assistant did not launch the pinned wizard' }
+              $null = $started[0].Handle
+              return $started[0]
+          }
+
+          # Exercise the real welcome and finish pages without silent mode.
+          if ($env:ROUTE -eq 'assistant') {
+              $wizard = Start-VerifiedWizard
+              'PASS | Verified helper confirmation, clean exit and installation wizard launch'
+          } else {
+              $wizard = Start-GameJettyCheck $setup
+          }
+          Wait-GameJettyWindow $wizard '*GameJetty*'
+          Invoke-SetupButton $wizard 'Install'
+          Invoke-SetupButton $wizard 'Finish'
+          if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Setup did not exit cleanly' }
+          if ((Get-ItemPropertyValue -LiteralPath $key -Name DisplayVersion) -ne '1.0.3') { throw 'Missing registration' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($shortcut.TargetPath -ne $exe -or $shortcut.Arguments) { throw 'Invalid Start menu shortcut' }
+          'PASS | Registration and shortcut verified'
+
+          # Do not start a second copy. The wizard must have launched it.
+          $limit = [datetime]::UtcNow.AddSeconds(20)
+          do {
+              Start-Sleep -Milliseconds 200
+              $apps = @(Get-Process -Name GameJetty -ErrorAction SilentlyContinue)
+          } while (!$apps.Count -and [datetime]::UtcNow -lt $limit)
+          if ($apps.Count -ne 1 -or $apps[0].Path -ne $exe) { throw 'Finish did not launch the installed copy' }
+          $app = $apps[0]
+          # Keep a process handle open so ExitCode is available for the wizard's child.
+          $null = $app.Handle
+          foreach ($mode in 'normal', 'software') {
+              if ($mode -eq 'software') { $app = Start-GameJettyCheck $exe '--software' }
+              Wait-GameJettyWindow $app 'GameJetty'
+              Start-Sleep -Seconds 3
+              $app.Refresh()
+              if ($app.HasExited -or !$app.Responding -or $app.MainWindowTitle -ne 'GameJetty') {
+                  throw "Application window was not responsive in $mode mode"
+              }
+              $dev = @($app.Modules | Where-Object { $_.FileName -match '\\(\.cargo|\.rustup|WinLibs|mingw64)\\' })
+              if ($dev.Count) { throw 'Loaded a module from a developer directory' }
+              if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
+                  throw "Application did not close cleanly in $mode mode"
+              }
+              "PASS | $mode startup, responsive window and clean exit"
+          }
+
+      - name: Measure 300 demo games while visible, in the tray and during simulated gameplay
+        if: matrix.route == 'portable'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'Игры GameJetty/GameJetty.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $env:EXE_SHA256) { throw 'Unexpected executable' }
+          & {
+          # No arguments uses the installed library. Generated libraries never connect to Steam.
+          # The 'game' stage injects the same park reason used on successful launch.
+          param(
+              [string]$File=(Join-Path (Split-Path -Parent $PSScriptRoot) "target/release/GameJetty.exe"),[string]$Csv="memory.csv",
+              [ValidateSet(0,300,1000)][int]$Games=0,[switch]$WindowOnly,
+              [ValidateRange(1,600)][int]$Warmup=30,[ValidateRange(2,600)][int]$Samples=60,
+              [ValidateRange(250,30000)][int]$SettleMs=6000,[switch]$CheckTray,
+              [ValidateRange(0,2147483647)][int]$ObserveId=0,
+              [ValidateRange(1,100)][int]$CycleCount=10
+          )
+          $ErrorActionPreference="Stop"
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class JettyMetrics {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct Counters {
+                  public uint Size, PageFaults;
+                  public ulong PeakWS, WS, PeakQuotaPaged, QuotaPaged, PeakQuotaNonPaged, QuotaNonPaged,
+                               Pagefile, PeakPagefile, PrivateUsage, PrivateWS, SharedCommitUsage;
+              }
+              [DllImport("psapi.dll")] static extern bool GetProcessMemoryInfo(IntPtr process, out Counters info, int size);
+              [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+              [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+              [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+              [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+              public static Counters Read(IntPtr process) {
+                  Counters result;
+                  if(!GetProcessMemoryInfo(process,out result,Marshal.SizeOf(typeof(Counters))) || result.PrivateWS==0)
+                      throw new Exception("PROCESS_MEMORY_COUNTERS_EX2 is unavailable");
+                  return result;
+              }
+          }
+          "@
+          $benchmark=$Games -and !$WindowOnly
+          if($CheckTray -and !$benchmark){throw "CheckTray requires a generated benchmark library"}
+          if($ObserveId) {
+              if($Games -or $WindowOnly -or $CheckTray){throw "Observation cannot control an existing instance"}
+              $p=Get-Process -Id $ObserveId
+              if($p.ProcessName -ne "GameJetty" -or $p.Path -ne (Resolve-Path $File).Path) {
+                  throw "Expected a running copy of the exact GameJetty EXE supplied with -File"
+              }
+          } elseif($benchmark) {
+              $psi=[Diagnostics.ProcessStartInfo]::new((Resolve-Path $File).Path)
+              $psi.Arguments="--demo --games=$Games --measure"
+              $psi.UseShellExecute=$false
+              $psi.RedirectStandardInput=$true
+              $psi.RedirectStandardOutput=$true
+              $psi.CreateNoWindow=$true
+              $psi.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+              $p=[Diagnostics.Process]::Start($psi)
+          } else {
+              $opts=@{FilePath=(Resolve-Path $File).Path;PassThru=$true;WindowStyle="Hidden"}
+              if($Games) {$opts.ArgumentList=@("--demo","--games=$Games")}else{$opts.ArgumentList="--inspect-library"}
+              $p=Start-Process @opts
+          }
+
+          [IntPtr]$script:JettyWindow=0
+          function Invoke-JettyTransition([string]$Command,[string]$Expected) {
+              $watch=[Diagnostics.Stopwatch]::StartNew()
+              $oldWindow=[IntPtr]$script:JettyWindow
+              if($Command){Write-Verbose "Requesting $Command";$p.StandardInput.WriteLine($Command);$p.StandardInput.Flush()}
+              $response=$p.StandardOutput.ReadLineAsync()
+              if(!$response.Wait(15000)){throw "No response within 15 s after '$Command' while waiting for $Expected"}
+              if($response.Result -eq 'tray-unavailable'){throw 'Windows could not create the tray icon'}
+              if($response.Result -ne $Expected){throw "Unexpected state after '$Command', expected $Expected"}
+              do {
+                  $p.Refresh()
+                  if($p.HasExited){throw "Unexpected exit in $Expected"}
+                  $seen=$p.MainWindowTitle.StartsWith("GameJetty")
+                  # A minimized HWND can stop being the .NET main window. Keep the last
+                  # actual GameJetty HWND, rather than picking a graphics helper window.
+                  if($Expected -eq "visible" -and $seen -and ![JettyMetrics]::IsIconic($p.MainWindowHandle)){
+                      $script:JettyWindow=$p.MainWindowHandle
+                      return $watch.ElapsedMilliseconds
+                  }
+                  if($Expected -eq "minimized" -and [JettyMetrics]::IsIconic($oldWindow) -and [JettyMetrics]::IsWindowVisible($oldWindow)){
+                      return $watch.ElapsedMilliseconds
+                  }
+                  if($Expected -eq "parked" -and !$seen -and ![JettyMetrics]::IsWindowVisible($oldWindow)){return $watch.ElapsedMilliseconds}
+                  Start-Sleep -Milliseconds 25
+              }while($watch.ElapsedMilliseconds -lt 16000)
+              throw "GameJetty did not reach $Expected after $Command"
+          }
+          function Get-JettySample([string]$Stage) {
+              Start-Sleep -Seconds $Warmup
+              $p.Refresh()
+              $timer=[Diagnostics.Stopwatch]::StartNew()
+              $before=$p.TotalProcessorTime.TotalMilliseconds
+              $last=0
+              foreach($i in 1..$Samples){
+                  Start-Sleep -Milliseconds ([math]::Max(1,1000*$i-$timer.ElapsedMilliseconds))
+                  $p.Refresh()
+                  if($p.HasExited){throw "Unexpected exit"}
+                  if($Stage -ne 'game' -and (($Stage -eq 'window') -ne $p.MainWindowTitle.StartsWith("GameJetty"))){throw "Unexpected visibility during $Stage"}
+                  if($Stage -eq 'game' -and ![JettyMetrics]::IsIconic($script:JettyWindow)){throw 'Expected minimized window during simulation'}
+                  $now=$timer.Elapsed.TotalMilliseconds
+                  $after=$p.TotalProcessorTime.TotalMilliseconds
+                  $mem=[JettyMetrics]::Read($p.Handle)
+                  [pscustomobject]@{
+                      Stage=$Stage
+                      Games=$Games
+                      Second=$i
+                      PrivateMiB=[math]::Round($mem.PrivateWS/1MB,3)
+                      WorkingSetMiB=[math]::Round($mem.WS/1MB,3)
+                      CpuPercent=[math]::Round(100*($after-$before)/(($now-$last)*$cores),5)
+                  }
+                  $last=$now
+                  $before=$after
+              }
+          }
+          function Write-JettyStats($Data) {
+              "Stage $($Data[0].Stage), $($Data.Count) samples"
+              foreach($key in 'PrivateMiB','WorkingSetMiB','CpuPercent'){
+                  $sorted=@($Data.$key|Sort-Object)
+                  $middle=[int][Math]::Floor($sorted.Count/2)
+                  $median=($sorted[$middle]+$sorted[$sorted.Count-1-$middle])/2
+                  "$key median=$median max=$($sorted[-1]) mean=$([math]::Round(($sorted|Measure-Object -Average).Average,5))"
+              }
+          }
+          try {
+              if($benchmark){[void](Invoke-JettyTransition "" visible)}
+              if($CheckTray){
+                  [void](Invoke-JettyTransition minimize minimized)
+                  [void](Invoke-JettyTransition restore visible)
+                  $first=$script:JettyWindow
+                  foreach($round in 1..3){
+                      [void](Invoke-JettyTransition tray parked)
+                      if(![JettyMetrics]::IsWindow($first)){throw 'Quick restore lost the graphics window'}
+                      [void](Invoke-JettyTransition restore visible)
+                      if($first -ne $script:JettyWindow){throw 'Quick restore created another graphics window'}
+                  }
+                  [void](Invoke-JettyTransition game minimized)
+                  [void](Invoke-JettyTransition restore visible)
+                  [void](Invoke-JettyTransition tray parked)
+                  $timer=[Diagnostics.Stopwatch]::StartNew()
+                  while([JettyMetrics]::IsWindow($first) -and $timer.ElapsedMilliseconds -lt 10000){
+                      Start-Sleep -Milliseconds 80
+                  }
+                  if([JettyMetrics]::IsWindow($first)){throw 'The idle tray kept the graphics window'}
+                  [void](Invoke-JettyTransition restore visible)
+                  [void](Invoke-JettyTransition tray parked)
+                  $trayChecked=$true
+                  return
+              }
+              if(!$ObserveId){Start-Sleep -Seconds 2}
+              $p.Refresh()
+              $cores=[Environment]::ProcessorCount
+              "Windows $([Environment]::OSVersion.Version), $cores logical CPUs, $([JettyMetrics]::GetDpiForWindow($p.MainWindowHandle)) DPI"
+              [void][JettyMetrics]::Read($p.Handle)
+              $initial=if($ObserveId -and !$p.MainWindowTitle.StartsWith("GameJetty")){"tray"}else{"window"}
+              $rows=@(Get-JettySample $initial)
+              Write-JettyStats $rows
+              $rows | Export-Csv -LiteralPath $Csv
+              if($benchmark){
+                  foreach($stage in 'tray','game'){
+                      $expected=if($stage -eq "game"){"minimized"}else{"parked"}
+                      [void](Invoke-JettyTransition $stage $expected)
+                      $rows=@(Get-JettySample $stage)
+                      Write-JettyStats $rows
+                      $rows|Export-Csv -LiteralPath $Csv -Append
+                      [void](Invoke-JettyTransition restore visible)
+                      Start-Sleep -Milliseconds $SettleMs
+                  }
+                  $cycles=foreach($index in 1..$CycleCount){
+                      $original=$script:JettyWindow
+                      $hide=Invoke-JettyTransition tray parked
+                      Start-Sleep -Milliseconds $SettleMs
+                      $parked=[JettyMetrics]::Read($p.Handle)
+                      $kept=[JettyMetrics]::IsWindow($original)
+                      $restore=Invoke-JettyTransition restore visible
+                      Start-Sleep -Milliseconds $SettleMs
+                      $shown=[JettyMetrics]::Read($p.Handle)
+                      $p.Refresh()
+                      [pscustomobject]@{
+                          Cycle=$index; HideMs=$hide; RestoreMs=$restore
+                          TrayMiB=[math]::Round($parked.PrivateWS/1MB,3)
+                          WindowMiB=[math]::Round($shown.PrivateWS/1MB,3)
+                          Reused=$kept -and $script:JettyWindow -eq $original
+                          Handles=$p.HandleCount
+                      }
+                  }
+                  $cycles | Export-Csv -LiteralPath ([IO.Path]::ChangeExtension($Csv,"cycles.csv"))
+                  $cycles|Format-Table -AutoSize
+                  [void](Invoke-JettyTransition tray parked)
+                  $rows=@(Get-JettySample after_cycles)
+                  Write-JettyStats $rows
+                  $rows|Export-Csv -LiteralPath $Csv -Append
+              }
+          }finally{
+              if(!$ObserveId -and !$p.HasExited){
+                  if($benchmark){$p.StandardInput.WriteLine("exit");$p.StandardInput.Flush();$p.StandardInput.Close()}else{[void]$p.CloseMainWindow()}
+                  if(!$p.WaitForExit(10000)){throw "Test process $($p.Id) did not exit in time"}
+              }
+              if($CheckTray){
+                  if($p.ExitCode -ne 0){throw "Tray smoke test failed with code $($p.ExitCode)"}
+                  if($trayChecked){"Tray, fast restore, delayed release, cold restore, taskbar minimize, simulated game and exit OK"}
+              }
+              $p.Dispose()
+          }
+          } -File $exe -Games 300 -Warmup 7 -Samples 12 -SettleMs 750 -CycleCount 4
+          'PASS | Measured visible window, tray, simulated game and four restore cycles'
