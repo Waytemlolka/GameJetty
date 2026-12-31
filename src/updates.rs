@@ -1,10 +1,14 @@
 //! Optional update checks. A build without a release repository stays offline.
+#[path = "updater.rs"]
+mod updater;
 use serde::Deserialize;
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+pub(crate) use updater::{Ready, cleanup, download, installed};
 use windows_sys::{
     Win32::{
         Networking::WinHttp::*,
@@ -80,10 +84,7 @@ fn check_with(
     if release.draft || release.prerelease {
         return Ok(None);
     }
-    let tag = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
+    let tag = release.tag_name.strip_prefix('v').ok_or(Error::Invalid)?;
     Ok((version(tag)? > version(current)?).then(|| tag.to_owned()))
 }
 
@@ -182,10 +183,41 @@ fn http_status(code: u32) -> Result<(), Error> {
     }
 }
 
-// Synchronous WinHTTP. Call only from the background worker.
 fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
-    let path = wide(endpoint);
     let deadline = Instant::now() + Duration::from_secs(20);
+    match request("api.github.com", endpoint, MAX_BODY, deadline, None)? {
+        Reply::Bytes(bytes) => Ok(bytes),
+        Reply::Redirect(_) => Err(Error::Unavailable),
+    }
+}
+
+enum Reply {
+    Bytes(Vec<u8>),
+    Redirect(String),
+}
+
+// Synchronous WinHTTP. Call only from the background worker. Automatic
+// redirects stay disabled so the release host can be validated before use.
+fn request(
+    host: &str,
+    endpoint: &str,
+    limit: usize,
+    deadline: Instant,
+    stop: Option<&AtomicBool>,
+) -> Result<Reply, Error> {
+    let cancelled =
+        || Instant::now() >= deadline || stop.is_some_and(|s| s.load(Ordering::Acquire));
+    if cancelled() {
+        return Err(Error::Unavailable);
+    }
+    let binary = stop.is_some();
+    let path = wide(endpoint);
+    let host = wide(host);
+    let accept = if binary {
+        w!("Accept: application/octet-stream\r\n")
+    } else {
+        w!("Accept: application/vnd.github+json\r\n")
+    };
     // SAFETY: all handles stay alive across their synchronous calls, UTF-16
     // arguments are NUL terminated and buffer lengths match their allocations.
     unsafe {
@@ -199,7 +231,7 @@ fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
         if WinHttpSetTimeouts(session.0, 4000, 5000, 5000, 5000) == 0 {
             return Err(Error::Unavailable);
         }
-        let connection = Handle::new(WinHttpConnect(session.0, w!("api.github.com"), 443, 0))?;
+        let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), 443, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
             w!("GET"),
@@ -217,15 +249,7 @@ fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
             (&raw const disable).cast(),
             size_of::<u32>() as u32,
         ) == 0
-            || WinHttpSendRequest(
-                request.0,
-                w!("Accept: application/vnd.github+json\r\n"),
-                u32::MAX,
-                null(),
-                0,
-                0,
-                0,
-            ) == 0
+            || WinHttpSendRequest(request.0, accept, u32::MAX, null(), 0, 0, 0) == 0
             || WinHttpReceiveResponse(request.0, null_mut()) == 0
         {
             return Err(Error::Unavailable);
@@ -244,13 +268,34 @@ fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
         {
             return Err(Error::Unavailable);
         }
+        if binary && matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let mut location = [0u16; 8192];
+            let mut bytes = size_of_val(&location) as u32;
+            if WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_LOCATION,
+                null(),
+                location.as_mut_ptr().cast(),
+                &mut bytes,
+                null_mut(),
+            ) == 0
+                || bytes == 0
+                || !bytes.is_multiple_of(2)
+                || bytes as usize >= size_of_val(&location)
+            {
+                return Err(Error::Invalid);
+            }
+            return String::from_utf16(&location[..bytes as usize / 2])
+                .map(Reply::Redirect)
+                .map_err(|_| Error::Invalid);
+        }
         http_status(status)?;
 
         let mut body = Vec::new();
-        let mut buffer = [0u8; 8192];
+        let mut buffer = [0u8; 32768];
         loop {
             let mut count = 0;
-            if Instant::now() >= deadline
+            if cancelled()
                 || WinHttpReadData(
                     request.0,
                     buffer.as_mut_ptr().cast(),
@@ -261,9 +306,9 @@ fn fetch(endpoint: &str) -> Result<Vec<u8>, Error> {
                 return Err(Error::Unavailable);
             }
             if count == 0 {
-                return Ok(body);
+                return Ok(Reply::Bytes(body));
             }
-            if body.len() + count as usize > MAX_BODY {
+            if body.len() + count as usize > limit {
                 return Err(Error::Invalid);
             }
             body.extend_from_slice(&buffer[..count as usize]);
@@ -395,6 +440,7 @@ mod tests {
             Err(Error::Invalid)
         );
         for tag in [
+            "2.0.0",
             "v2.0",
             "v2.0.0.1",
             "v2.0.0-beta",

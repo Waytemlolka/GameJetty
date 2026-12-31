@@ -12,9 +12,11 @@ mod catalog;
 mod changes;
 mod decoration;
 mod desktop;
+mod diagnostics;
 mod downloads;
 mod external;
 mod frame;
+mod history;
 mod icons;
 mod launch;
 mod notification;
@@ -166,6 +168,8 @@ enum Panel {
     Closed,
     Launch,
     Downloads,
+    LaunchHistory,
+    ClearHistory,
     Options,
     Appearance,
     Privacy,
@@ -190,6 +194,7 @@ enum Panel {
     Members(usize),
     Demo(usize),
     About,
+    Diagnostics,
     Keys,
     Navigation,
     Context(usize, iced::Point),
@@ -208,6 +213,7 @@ impl Panel {
                 | Self::Steam
                 | Self::SteamOptions
                 | Self::About
+                | Self::Diagnostics
                 | Self::Privacy
                 | Self::Erase(_)
                 | Self::Archive(..)
@@ -252,6 +258,14 @@ impl Step {
 enum Msg {
     Language(Language),
     CheckUpdates,
+    ApplyUpdate,
+    CancelUpdate,
+    Downloaded(
+        Arc<std::sync::atomic::AtomicBool>,
+        Result<updates::Ready, updates::Error>,
+    ),
+    CopyDiagnostics,
+    ClearDiagnostics,
     AutoUpdates(bool),
     Checked(Result<Option<String>, updates::Error>),
     ReleasePage,
@@ -301,6 +315,7 @@ enum Msg {
     Shortcut(String),
     StreamPrivacy(bool),
     CoverSize(CoverSize),
+    ZoomCovers(bool),
     ShowScale(bool),
     Scale(u8),
     ScaleEnd,
@@ -324,6 +339,8 @@ enum Msg {
     Refresh,
     Import(u64),
     SyncAll,
+    SyncRetry,
+    VerifyAccess(usize, u64),
     StopSync,
     SyncEvent(autosync::Event),
     AutoImport(bool),
@@ -367,6 +384,9 @@ enum Msg {
     LibraryAction(u64, Box<Msg>),
     Select(usize),
     Star(u32),
+    Pin(usize),
+    PauseHistory(bool),
+    ClearHistory,
     Owner(usize, usize),
     Assign(u32, usize),
     RenameCollection(usize),
@@ -378,11 +398,13 @@ impl Msg {
     fn game_index(&self) -> Option<usize> {
         match *self {
             Self::Select(i)
+            | Self::Pin(i)
             | Self::Context(i)
             | Self::Folder(i)
             | Self::Store(i)
             | Self::Owner(i, _)
             | Self::Choose(i, _)
+            | Self::VerifyAccess(i, _)
             | Self::Create(Some(i))
             | Self::Show(
                 Panel::Details(i)
@@ -435,8 +457,8 @@ impl Local {
                 "Received from Steam · {n} before filtering"
             ),
             Err(ImportError::Incomplete) => tr!(
-                "Steam не вернул полный ответ. Прошлый список сохранён.",
-                "Steam returned an incomplete response. Your previous list was kept."
+                "Неполный ответ Steam. Проверьте подключение и повторите импорт.",
+                "Steam returned an incomplete response. Check your connection and retry."
             )
             .into(),
             Err(ImportError::AccountChanged) => tr!(
@@ -454,6 +476,7 @@ impl Local {
 }
 struct App {
     releases: releases::Releases,
+    diagnostics: diagnostics::Diagnostics,
     art: art::Cache,
     changing_art: Option<(u32, decoration::Slot)>,
     art_failed: Option<u32>,
@@ -533,6 +556,7 @@ impl App {
         app.desktop.at_login = entry != startup::Mode::Off;
         app.desktop.start_in_tray = entry == startup::Mode::Tray;
         if !app.local.as_ref().is_some_and(|l| l.inspect) {
+            updates::cleanup();
             match startup::read() {
                 Ok(mode) => app.desktop.startup = mode,
                 Err(_) => app.desktop.startup_error = true,
@@ -581,6 +605,7 @@ impl App {
     fn with_library(db: Library) -> Self {
         Self {
             releases: releases::Releases::default(),
+            diagnostics: diagnostics::Diagnostics::default(),
             motion: motion::Feed::default(),
             desktop: desktop::Desktop::default(),
             window: None,
@@ -648,6 +673,40 @@ impl App {
         }
     }
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // A rescan deferred by a dialog must not keep polling the disk. Wake
+        // the worker once when the last editor, launch or menu is dismissed.
+        let watching = self
+            .downloads
+            .refresh_due
+            .then(|| self.can_refresh_downloads());
+        let result = self.handle(msg);
+        if self.downloads.refresh_due
+            && watching.is_some_and(|was| was != self.can_refresh_downloads())
+        {
+            return Task::batch([result, self.wake_downloads()]);
+        }
+        result
+    }
+
+    fn handle(&mut self, msg: Msg) -> Task<Msg> {
+        self.diagnostics.observe(&msg);
+        if let Msg::Downloaded(ticket, result) = &msg {
+            return self.downloaded(ticket, result);
+        }
+        if self.releases.downloading()
+            && matches!(
+                msg,
+                Msg::Show(_)
+                    | Msg::Park(_)
+                    | Msg::CancelUpdate
+                    | Msg::Quit
+                    | Msg::Escape
+                    | Msg::LocalOnly(true)
+                    | Msg::Notification(notification::Event::Exit)
+            )
+        {
+            self.releases.cancel();
+        }
         if let Msg::ActiveImported(id, result) = msg {
             return self.active_imported(id, result);
         }
@@ -843,6 +902,7 @@ impl App {
                 Msg::Dismiss
                     | Msg::Resize(_)
                     | Msg::Star(_)
+                    | Msg::Pin(_)
                     | Msg::Park(_)
                     | Msg::Select(_)
                     | Msg::Menu(_)
@@ -895,6 +955,7 @@ impl App {
         let organize = matches!(
             msg,
             Msg::Star(_)
+                | Msg::Pin(_)
                 | Msg::Assign(..)
                 | Msg::Create(_)
                 | Msg::RenameCollection(_)
@@ -1096,6 +1157,20 @@ impl App {
                 }
             }
             Msg::CheckUpdates => return self.check_updates(false),
+            Msg::ApplyUpdate => return self.apply_update(),
+            Msg::CancelUpdate => return Task::none(),
+            Msg::Downloaded(..) => unreachable!(),
+            Msg::CopyDiagnostics => {
+                if self.panel == Panel::Diagnostics {
+                    self.diagnostics.copied = true;
+                    return iced::clipboard::write(self.diagnostic_text());
+                }
+            }
+            Msg::ClearDiagnostics => {
+                if self.panel == Panel::Diagnostics {
+                    self.diagnostics = Default::default();
+                }
+            }
             Msg::Checked(_) => unreachable!(),
             Msg::DismissUpdate => self.releases.show_notice = false,
             Msg::External(action) => return self.external_action(action),
@@ -1219,12 +1294,30 @@ impl App {
                 }
             }
             Msg::ScaleEnd => (),
+            Msg::ZoomCovers(larger) => {
+                if self.can_zoom_covers() {
+                    let index = self.prefs.cover_size.index();
+                    let next = if larger {
+                        index + 1
+                    } else {
+                        index.saturating_sub(1)
+                    };
+                    if next != index
+                        && let Some(&(_, size)) = CoverSize::choices().get(next)
+                    {
+                        self.prefs.cover_size = size;
+                        persist = true;
+                    }
+                }
+            }
             Msg::CoverSize(size) => {
                 self.prefs.cover_size = size;
                 self.prefs.list = false;
                 reset = true;
             }
-            Msg::SyncAll => return self.sync_all(),
+            Msg::SyncAll => return self.sync_profiles(autosync::Scope::All),
+            Msg::SyncRetry => return self.sync_profiles(autosync::Scope::Retry),
+            Msg::VerifyAccess(i, id) => return self.sync_profiles(autosync::Scope::Family(i, id)),
             Msg::StopSync => (),
             Msg::SyncEvent(_) | Msg::ActiveImported(..) => unreachable!(),
             Msg::AutoImport(on) => {
@@ -1245,7 +1338,7 @@ impl App {
                     local.importing = true;
                     local.notice = None;
                     self.sync.stage = None;
-                    self.sync.results.clear();
+                    self.sync.verification = None;
                     self.sync.checked.insert(id);
                     return Task::perform(async move { licenses::sync(id) }, move |r| {
                         Msg::Imported(id, r)
@@ -1256,6 +1349,7 @@ impl App {
                 if let Some(local) = &mut self.local {
                     local.importing = false;
                     local.notice = Some(result);
+                    self.sync.record_import(id, result);
                     if result.is_ok() {
                         return Task::batch([
                             self.tray_after(
@@ -1263,6 +1357,8 @@ impl App {
                             ),
                             self.update(Msg::Refresh),
                         ]);
+                    } else if result == Err(licenses::ImportError::Incomplete) {
+                        return self.update(Msg::Refresh);
                     }
                 }
             }
@@ -1349,6 +1445,9 @@ impl App {
                 if let Some(local) = &mut self.local {
                     local.scanning = false;
                     local.stale = local.info.found && data.is_incomplete_for(&self.db.games);
+                    if local.stale || data.info.problems > 0 || !data.info.damaged.is_empty() {
+                        self.diagnostics.add(diagnostics::Issue::Library);
+                    }
                     if !local.stale {
                         self.art.clear();
                         self.db.remap_sections(|section| {
@@ -1402,6 +1501,8 @@ impl App {
                                     | Panel::Welcome(_)
                                     | Panel::Closed
                                     | Panel::Downloads
+                                    | Panel::LaunchHistory
+                                    | Panel::ClearHistory
                                     | Panel::Members(_)
                                     | Panel::EditCollection(_)
                                     | Panel::LocalEditor(_)
@@ -1449,6 +1550,9 @@ impl App {
                 return Task::none();
             }
             Msg::Show(panel) => {
+                if panel == Panel::About {
+                    self.releases.show_notice = false;
+                }
                 if panel != Panel::Privacy {
                     self.privacy_note = None;
                 }
@@ -1520,6 +1624,9 @@ impl App {
                 }
             }
             Msg::Escape => {
+                if self.panel == Panel::ClearHistory {
+                    return self.update(Msg::Show(Panel::LaunchHistory));
+                }
                 if matches!(self.panel, Panel::Changes(_)) {
                     return self.update(Msg::Show(Panel::Steam));
                 }
@@ -1660,6 +1767,22 @@ impl App {
                 if !self.prefs.list {
                     self.panel = Panel::Details(i);
                     return operate(unfocus());
+                }
+            }
+            Msg::Pin(i) => {
+                organization::toggle(&mut self.db.org.pinned, self.db.games[i].id);
+            }
+            Msg::PauseHistory(paused) => {
+                if self.panel == Panel::LaunchHistory {
+                    self.prefs.pause_history = paused;
+                    persist = true;
+                }
+            }
+            Msg::ClearHistory => {
+                if self.panel == Panel::ClearHistory {
+                    self.prefs.history.clear();
+                    self.panel = Panel::LaunchHistory;
+                    persist = true;
                 }
             }
             Msg::Star(id) => {

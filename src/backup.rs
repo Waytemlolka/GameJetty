@@ -253,6 +253,7 @@ mod tests {
     }
     fn sample() -> Organization {
         Organization {
+            pinned: Default::default(),
             external: Default::default(),
             favorites: [10, 20].into(),
             collections: vec![
@@ -345,6 +346,7 @@ mod tests {
     #[test]
     fn backup_merge_keeps_order_empty_groups_and_offline_ids() {
         let mut current = Organization {
+            pinned: Default::default(),
             external: Default::default(),
             favorites: [10, 77].into(),
             collections: vec![

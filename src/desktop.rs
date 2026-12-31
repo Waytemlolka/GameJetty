@@ -39,6 +39,12 @@ pub struct Desktop {
     pub startup_error: bool,
 }
 
+impl Desktop {
+    pub(crate) fn parked_or_parking(&self) -> bool {
+        self.parked.is_some() || self.pending
+    }
+}
+
 fn measure_commands() -> Task<Msg> {
     use iced::futures::channel::mpsc;
     use std::io::BufRead;
@@ -324,6 +330,7 @@ impl App {
         self.desktop.ticket = self.desktop.ticket.wrapping_add(1).max(1);
         let placement = bridge.park(self.desktop.ticket);
         if placement == notification::Placement::Unavailable {
+            self.diagnostics.add(crate::diagnostics::Issue::Tray);
             bridge.remove(self.desktop.ticket);
             if self.desktop.measuring {
                 println!("tray-unavailable");

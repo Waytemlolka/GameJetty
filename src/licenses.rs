@@ -28,6 +28,8 @@ pub struct Report {
     #[serde(skip)]
     pub age_seconds: u64,
     #[serde(skip)]
+    pub updated_at: u64,
+    #[serde(skip)]
     pub local_only: BTreeSet<u32>,
     #[serde(skip)]
     pub waiting: usize,
@@ -54,12 +56,10 @@ pub(crate) fn load_file(file: &Path) -> Option<Report> {
     report
         .games
         .retain(|id, v| !matches!(*id, 0 | 480 | 228980) && (v.own || v.family > 0));
-    report.age_seconds = file
-        .metadata()
-        .ok()?
-        .modified()
-        .ok()?
-        .elapsed()
+    let modified = file.metadata().ok()?.modified().ok()?;
+    report.age_seconds = modified.elapsed().unwrap_or_default().as_secs();
+    report.updated_at = modified
+        .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     Some(report)
@@ -283,7 +283,7 @@ fn refresh(
     check: impl Fn() -> Result<(), ImportError>,
     mut read: impl FnMut() -> Result<Report, ImportError>,
 ) -> Result<usize, ImportError> {
-    let previous = auto.then(|| load_file(file)).flatten();
+    let previous = load_file(file);
     let mut pending = None;
     let mut partial: Option<Report> = None;
     for attempt in 0..if auto { 4 } else { 1 } {
@@ -298,7 +298,7 @@ fn refresh(
             Err(error) => return Err(error),
         };
         check()?;
-        if auto && report.unresolved != 0 {
+        if report.unresolved != 0 {
             if !report.games.is_empty()
                 && partial.as_ref().is_none_or(|old| {
                     !lost_access(old, &report)
@@ -644,6 +644,30 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(load_file(&file).unwrap().games[&10].family, 0);
         fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn timestamps_come_from_saved_files_and_are_not_identifying_report_fields() {
+        let file = temp_file("snapshot-time");
+        save(&file, &one_game(false, 1, 0)).unwrap();
+        let report = load_file(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        assert_ne!(report.updated_at, 0);
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("updated_at")
+        );
+    }
+    #[test]
+    fn manual_incomplete_reply_cannot_replace_the_last_success() {
+        let file = temp_file("manual-incomplete");
+        save(&file, &one_game(true, 1, 0)).unwrap();
+        let previous = fs::read(&file).unwrap();
+        let response = refresh(&file, false, || Ok(()), || Ok(one_game(true, 2, 1)));
+        let stored = fs::read(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        assert_eq!(response, Err(ImportError::Incomplete));
+        assert_eq!(stored, previous);
     }
     #[test]
     fn manual_import_keeps_one_command_and_explicit_ownership_changes() {

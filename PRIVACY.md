@@ -2,6 +2,8 @@
 
 GameJetty stores the library and preferences in your Windows profile. Authentication takes place in Steam. License import can append to Steam's own log. Switching accounts can restart Steam and change the remembered user. Local mode disables Steam commands and update checks. Optional GitHub checks send ordinary connection details with no library contents. The Help menu can open fixed links in your browser. GitHub receives ordinary browser request data and can recognize your GitHub session. GameJetty adds no account details, library data or logs to forms. You decide whether to submit them. Manually opening a Steam store page in your browser discloses the requested AppID to the store. A local game you start may connect to its own services. Privacy mode masks account details within GameJetty but leaves titles and collection names visible.
 
+The last 50 confirmed launches through GameJetty are stored locally by game ID, optional Steam profile ID and time. Pause or clear this in Tools → Launch history. Settings → Diagnostics keeps up to five recent error categories for this session. Only the displayed summary is copied on request. The installed app downloads a verified setup from GitHub only after you choose Update. Portable updates remain manual.
+
 ## Данные пользователя
 
 **Connect Steam** authorizes a one-time import across visible Steam accounts with saved sign-in. The tour also enables refresh of the current linked account on later launches when Steam is running. You can turn it off in Steam settings in GameJetty. The optional Setup Check helper only checks the chosen installer locally and asks before opening it.
@@ -28,6 +30,10 @@ GameJetty работает в профиле Windows и использует у�
 
 По умолчанию автоматические запросы отключены. Если их включить, проверка выполняется при запуске не чаще одного раза в сутки. Приложение не опрашивает GitHub в цикле. В режиме «Только локально», в деморежиме, при запуске с параметром `--inspect-library` и в сборках без адреса релизов запросов нет. Отключение проверки не отзывает уже отправленный запрос.
 
+По кнопке «Обновить» установленная версия запрашивает сведения о файле и скачивает установщик с GitHub по HTTPS. Запрос может перейти на `release-assets.githubusercontent.com` или `objects.githubusercontent.com`. GameJetty сверяет размер и SHA-256 по данным GitHub. Файл временно хранится в `%LOCALAPPDATA%\GameJetty\Updates`. После успешного обновления программа пытается удалить свой установщик. Защита Windows остаётся включённой. Для Portable обновление выполняется вручную.
+
+«Настройки → Диагностика» показывает версию программы, сборку Windows, способ отрисовки, состояние Steam, хранилища и трея. До пяти последних видов ошибок остаются в памяти до выхода или очистки. Отчёт не содержит путей, логинов, Steam ID и списка игр. По нажатию он попадает в системный буфер обмена, где может действовать история или синхронизация Windows. Программа не отправляет отчёт.
+
 ## Что читается
 
 - Из реестра Windows и локальных файлов Steam читаются расположение клиента, активный профиль, отображаемые имена, метаданные приложений и установки. Для выбора сохранённого входа при переключении может потребоваться имя учётной записи.
@@ -45,9 +51,11 @@ GameJetty работает в профиле Windows и использует у�
 | Файл | Содержимое |
 | --- | --- |
 | `settings.json` | Язык, прохождение знакомства, параметры проверки обновлений и время последнего запроса при включённых уведомлениях, настройки интерфейса и управления Steam, сочетания клавиш, стартовый раздел, скрытые профили, псевдонимы, выбранные пары AppID и SteamID |
-| `library.json` | Избранное, коллекции, названия и пути к EXE сторонних игр, время их последнего запуска через GameJetty |
+| `library.json` | Закрепления, избранное, коллекции, названия и пути к EXE сторонних игр, время их последнего запуска через GameJetty |
 | `cover-<ID>.gjart`, `banner-<ID>.gjart` | Изменённые копии выбранных изображений. Исходный путь не сохраняется |
 | `steam-<SteamID>.json` | Полученные AppID, признаки личного доступа, число семейных лицензий и число нераспознанных записей |
+
+В `settings.json` остаются до 50 последних подтверждённых запусков через GameJetty. Каждая запись содержит идентификатор игры, время и для игр Steam идентификатор аккаунта. Запись можно приостановить или очистить список в «Инструменты → История запусков». Скрытие аккаунта прячет его записи. При удалении данных аккаунта они стираются. Резервные копии не содержат историю и закрепления.
 
 Файлы создаются по мере использования. Временный файл записи может остаться при аварийном завершении процесса. После обновления списка время изменения файла служит приблизительной датой снимка. Снимок не гарантирует действующую лицензию. При недоступном профиле в «Данных» можно открыть сохранённые AppID и типы доступа. Список может содержать скрытые в самом Steam позиции. Для скрытого в GameJetty аккаунта просмотр архива отключён.
 

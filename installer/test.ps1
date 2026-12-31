@@ -74,18 +74,81 @@ function Test-GJFirstStart {
         if(!$process.HasExited){$null=$process.CloseMainWindow()}
         $process.Dispose()
     }
-    Remove-GJFixtureEntry $sandbox
+    Remove-GJSandbox $sandbox
 }
-function Invoke-GJInstaller([string]$Path,[switch]$ExpectFailure) {
+function Invoke-GJInstaller([string]$Path,[switch]$ExpectFailure,[string]$UpdateFrom) {
     Assert-GJFixture
     if($Path -notin @($before,$after,$uninstall)){throw 'Unexpected executable'}
     $arguments=if($Path -eq $uninstall){'/S'}else{"/S /D=$fake"}
+    if ($UpdateFrom) {
+        # A parent that already exited must still require the exact, registered base.
+        $arguments="/S /GJUPDATE=$UpdateFrom /GJPID=2147483644"
+    }
     $code=(Start-Process -FilePath $Path -WindowStyle Hidden -ArgumentList $arguments -PassThru -Wait).ExitCode
     if($Path -ne $uninstall -and ($ExpectFailure.IsPresent -eq ($code -eq 0))){
         throw "Unexpected installer status $code"
     }
     if(Test-Path -LiteralPath $fake){throw 'Custom installation path accepted'}
     if((Get-Content -LiteralPath $settings -Raw).Trim() -ne '{"example":42}'){throw 'Changed application data'}
+}
+function Test-GJUpdate {
+    Assert-GJFixture
+    $sandbox=Join-Path $testRoot 'handoff'
+    $null=New-Item -ItemType Directory -Path $sandbox
+    $token=Join-Path $testRoot 'qa.launch'
+    $oldProcess=$newProcess=$wizard=$null
+    try {
+        # Use the old application's own PID, empty settings and read-only mode.
+        $info=[Diagnostics.ProcessStartInfo]::new($exe)
+        $info.UseShellExecute=$false
+        $info.WorkingDirectory=$app
+        $info.ArgumentList.Add('--inspect-library')
+        $info.Environment['LOCALAPPDATA']=$sandbox
+        $oldProcess=[Diagnostics.Process]::Start($info)
+        $limit=[DateTime]::UtcNow.AddSeconds(25)
+        do {
+            Start-Sleep -Milliseconds 150
+            $oldProcess.Refresh()
+            if($oldProcess.HasExited -or [DateTime]::UtcNow -gt $limit){throw 'Old version did not start'}
+        } until($oldProcess.MainWindowTitle -eq 'GameJetty')
+        Set-Content -LiteralPath $token -Value $tag
+        $info=[Diagnostics.ProcessStartInfo]::new($after)
+        $info.UseShellExecute=$false
+        $info.WorkingDirectory=$testRoot
+        $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+        $info.Environment['LOCALAPPDATA']=$sandbox
+        foreach($argument in '/S',"/GJUPDATE=$previousVersion","/GJPID=$($oldProcess.Id)"){
+            $info.ArgumentList.Add($argument)
+        }
+        $wizard=[Diagnostics.Process]::Start($info)
+        if ($wizard.WaitForExit(1300) -or (Get-ItemPropertyValue $key DisplayVersion) -ne $previousVersion){
+            throw 'Update did not wait for the caller'
+        }
+        if(!$oldProcess.CloseMainWindow() -or !$oldProcess.WaitForExit(10000) -or $oldProcess.ExitCode -ne 0){
+            throw 'Old application did not close normally'
+        }
+        if(!$wizard.WaitForExit(30000) -or $wizard.ExitCode -ne 0) {throw 'Update failed'}
+        $limit=[DateTime]::UtcNow.AddSeconds(25)
+        do {
+            Start-Sleep -Milliseconds 150
+            $newProcess=Get-Process GameJetty -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Select-Object -First 1
+            if([DateTime]::UtcNow -gt $limit){throw 'No relaunched window'}
+        } until($newProcess.MainWindowTitle -eq 'GameJetty')
+        $null=$newProcess.Handle
+        if ($newProcess.Path -ne $exe -or $newProcess.Id -eq $oldProcess.Id -or !$newProcess.Responding -or
+            !$newProcess.CloseMainWindow() -or !$newProcess.WaitForExit(10000) -or $newProcess.ExitCode -ne 0){
+            throw 'Relaunched application failed'
+        }
+        if((Get-Content -LiteralPath $settings -Raw).Trim() -ne '{"example":42}' -or
+           (Test-Path -LiteralPath (Join-Path $sandbox 'GameJetty'))){throw 'Update changed user data'}
+        'PASS | in-app update, wait for real caller, normal exit, verified relaunch'
+    } finally {
+        foreach ($process in $oldProcess,$newProcess){
+            if($process -and !$process.HasExited){$null=$process.CloseMainWindow()}
+        }
+        Remove-GJFixtureEntry $token
+        Remove-GJSandbox $sandbox
+    }
 }
 function Assert-GJInstall([string]$Source,[string]$ExpectedVersion) {
     $record=Get-ItemProperty -LiteralPath $key
@@ -103,6 +166,13 @@ function Assert-GJInstall([string]$Source,[string]$ExpectedVersion) {
     $shell=New-Object -ComObject WScript.Shell
     if($shell.CreateShortcut($link).TargetPath -ne $exe){throw 'Incorrect shortcut target'}
     if((Get-ChildItem -LiteralPath $app -Force -Filter '.gj-*')){throw 'Stage files left behind'}
+}
+function Remove-GJSandbox([string]$Path) {
+    # Windows Shell may initialize these empty directories on first launch.
+    foreach($name in 'Microsoft\Windows\Caches','Microsoft\Windows','Microsoft'){
+        Remove-GJFixtureEntry (Join-Path $Path $name)
+    }
+    Remove-GJFixtureEntry $Path
 }
 function Remove-GJFixtureEntry([string]$Path){
     Assert-GJFixture
@@ -129,6 +199,8 @@ try {
     $mutex=[Threading.Mutex]::new($false,"Local\GameJetty.QA.$tag")
     try {Invoke-GJInstaller $before -ExpectFailure} finally {$mutex.Dispose()}
     if(Test-Path -LiteralPath $key){throw 'Concurrent setup was allowed'}
+    Invoke-GJInstaller $after -ExpectFailure -UpdateFrom $previousVersion
+    if(Test-Path -LiteralPath $key){throw 'Updater performed a clean installation'}
     # A redirected directory must never receive the payload.
     $null=New-Item -ItemType Junction -Path $app -Target $demo
     Invoke-GJInstaller $before -ExpectFailure
@@ -151,6 +223,9 @@ try {
     Remove-GJFixtureEntry $later
 
     Invoke-GJInstaller $before
+    Assert-GJInstall $old $previousVersion
+    Invoke-GJInstaller $after -ExpectFailure -UpdateFrom $Version
+    Invoke-GJInstaller $before -ExpectFailure -UpdateFrom $previousVersion
     Assert-GJInstall $old $previousVersion
     # The interactive Finish button must only launch the executable whose
     # identity was just recorded. Exercise its check without launching the app.
@@ -194,7 +269,9 @@ try {
         throw 'Rollback added a license to the previous version'
     }
     Remove-GJFixtureEntry $later
-    Invoke-GJInstaller $after
+    if($CheckApp){Test-GJUpdate}else{Invoke-GJInstaller $after -UpdateFrom $previousVersion}
+    Assert-GJInstall $root $Version
+    Invoke-GJInstaller $before -ExpectFailure -UpdateFrom $Version
     Assert-GJInstall $root $Version
     Invoke-GJInstaller $after
     Assert-GJInstall $root $Version

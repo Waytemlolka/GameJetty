@@ -7,6 +7,8 @@ use std::{collections::BTreeSet, io, path::Path};
 pub struct Organization {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) external: std::collections::BTreeMap<u32, crate::external::Entry>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pinned: BTreeSet<u32>,
     pub favorites: BTreeSet<u32>,
     pub collections: Vec<Collection>,
 }
@@ -61,6 +63,7 @@ impl Organization {
     pub(crate) fn validate(&self) -> io::Result<()> {
         let mut names = BTreeSet::new();
         if !self.valid_external()
+            || self.pinned.contains(&0)
             || self.favorites.contains(&0)
             || self.collections.iter().any(|c| {
                 !valid_name(&c.name) || c.games.contains(&0) || !names.insert(c.name.to_lowercase())
@@ -81,6 +84,7 @@ mod tests {
     #[test]
     fn names_are_case_insensitive_and_allow_case_only_rename() {
         let org = Organization {
+            pinned: Default::default(),
             external: Default::default(),
             favorites: BTreeSet::new(),
             collections: vec![Collection::new("Ёж", []), Collection::new("Two", [])],

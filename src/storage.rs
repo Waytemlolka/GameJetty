@@ -79,7 +79,7 @@ fn pin(dir: &Path) -> io::Result<Vec<File>> {
 
 // A regular last component alone does not exclude a junction higher up. Keep
 // each handle alive without FILE_SHARE_DELETE until the document I/O is done.
-fn pin_tree(dir: &Path, create: bool) -> io::Result<Vec<File>> {
+pub(crate) fn pin_tree(dir: &Path, create: bool) -> io::Result<Vec<File>> {
     if !local_volume(dir) {
         return Err(invalid());
     }
@@ -102,7 +102,7 @@ fn pin_tree(dir: &Path, create: bool) -> io::Result<Vec<File>> {
     Ok(locks)
 }
 
-fn document(path: &Path, erase: bool) -> io::Result<File> {
+pub(crate) fn document(path: &Path, erase: bool) -> io::Result<File> {
     let access = if erase {
         FILE_GENERIC_READ | DELETE
     } else {
@@ -145,7 +145,7 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
     bytes(&document(path, false)?)
 }
 
-fn mark_deleted(file: &File) -> io::Result<()> {
+pub(crate) fn mark_deleted(file: &File) -> io::Result<()> {
     let flag = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: request deletion on the exact file we opened and checked, never
     // by resolving its name again. No recursive or wildcard removal.
@@ -274,7 +274,7 @@ pub(crate) fn report_ids(dir: &Path) -> io::Result<Vec<u64>> {
     Ok(ids)
 }
 
-fn local_app_data() -> io::Result<PathBuf> {
+pub(crate) fn local_app_data() -> io::Result<PathBuf> {
     let mut raw = std::ptr::null_mut();
     // SAFETY: the shell returns a NUL-terminated string owned by the caller.
     let hr =
@@ -390,8 +390,14 @@ mod tests {
             s.aliases.insert(B, "Другой".into());
             s.hidden.extend([A, B]);
             s.preferred.extend([(10, A), (20, B)]);
+            s.history.extend([A, B].map(|user| crate::history::Launch {
+                game: 20,
+                user: Some(user),
+                when: 1_700_000_000,
+            }));
             s.save(&self.path("settings.json")).unwrap();
             let o = Organization {
+                pinned: Default::default(),
                 external: Default::default(),
                 favorites: [10, 20].into(),
                 collections: vec![Collection::new("Вместе", [10, 20])],
@@ -507,6 +513,8 @@ mod tests {
         f.erase(Scope::Profile(A)).unwrap();
         let s = Settings::load(&f.path("settings.json")).unwrap();
         assert_eq!(s.preferred, [(20, B)].into());
+        assert_eq!(s.history.len(), 1);
+        assert_eq!(s.history[0].user, Some(B));
         assert_eq!(s.hidden, [B].into());
         assert_eq!(s.aliases, [(B, "Другой".into())].into());
         assert!(!f.path(&report_name(A)).exists());

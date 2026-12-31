@@ -46,8 +46,16 @@ jobs:
           ./tools/notices.ps1 -CargoAbout $tools.CargoAbout -Check
       - name: Run formatting, Clippy, tests and release checks
         run: ./scripts/verify.ps1 -NoWindow
+      - name: Check release download and digest without executing the payload
+        if: github.event_name == 'push' && github.repository == 'Waytemlolka/GameJetty'
+        run: |
+          & ./tools/build-dir.ps1
+          cargo test --locked github_setup_readonly -- --ignored --nocapture
+          if ($LASTEXITCODE) { throw 'Release download check failed' }
       - name: Test setup assistant with synthetic inputs
         run: ./tools/setup-assistant/test.ps1
+      - name: Check startup in the tray and activation from a second process
+        run: ./scripts/check-tray-restore.ps1 -File (Join-Path $env:CARGO_TARGET_DIR 'release/GameJetty.exe')
       - name: Build and verify Windows packages
         run: ./scripts/package.ps1 -OutputDir ../gj-dist -Makensis $env:GJ_NSIS -CargoAbout $env:GJ_ABOUT
       - name: Keep manual test builds for seven days

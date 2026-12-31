@@ -23,7 +23,7 @@ If the build path contains non-ASCII characters, the two PowerShell build and ve
 
 Если в пути есть кириллица, `scripts/verify.ps1` и `scripts/build-release.ps1` сами выбирают отдельную папку для промежуточных файлов MinGW. Готовый EXE остаётся в выбранной папке сборки. Если нет подходящего пути или вы запускаете Cargo напрямую, задайте для `CARGO_BUILD_BUILD_DIR` короткий путь без кириллицы и других символов за пределами ASCII. Для каждого проекта используйте отдельную папку.
 
-The default release channel comes from `package.repository` in Cargo.toml. Forks can override it at build time with `GAMEJETTY_REPOSITORY=owner/repo`. An invalid override such as `disabled` disables requests. In the app, automatic checks require explicit opt-in. The GitHub API response supplies only a stable version number. GameJetty never installs a release automatically.
+The default release channel comes from `package.repository` in Cargo.toml. Forks can override it at build time with `GAMEJETTY_REPOSITORY=owner/repo`. An invalid override such as `disabled` disables requests. Automatic checks require explicit opt-in. A user must choose Update before the registered Windows installation requests the matching setup asset. Keep the stable tag, installer filename, API digest, NSIS registration and update arguments in sync. Portable stays manual.
 
 ## Test a change
 

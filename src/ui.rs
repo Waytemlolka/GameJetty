@@ -22,6 +22,8 @@ mod external_ui;
 use crate::external::Act;
 #[path = "download_ui.rs"]
 mod download_ui;
+#[path = "history_ui.rs"]
+mod history_ui;
 #[path = "menubar.rs"]
 mod menubar;
 #[path = "options.rs"]
@@ -686,13 +688,19 @@ impl App {
                         meta.push(dot())
                             .push(self.label(crate::tr!("Активен", "Active"), 12., 230))
                 }
-                if !is_hidden && let Some(r) = local.info.reports.get(&p.id) {
-                    let age = age(r.age_seconds);
-                    meta = meta.push(self.label(age, 11., GRAY));
-                }
                 let mut title = column![name, meta].spacing(2).width(Fill);
                 if !is_hidden {
+                    if let Some(reason) = self.sync_detail(p.id) {
+                        title = title.push(
+                            self.label(reason, 12., WHITE)
+                                .wrapping(text::Wrapping::Word),
+                        );
+                    }
                     let detail = if let Some(r) = local.info.reports.get(&p.id) {
+                        title = title.push(
+                            self.label(self.sync_time(r), 12., GRAY)
+                                .wrapping(text::Wrapping::Word),
+                        );
                         let hidden = r.games.values().filter(|v| v.hidden).count();
                         if hidden > 0 {
                             title = title.push(self.label(
@@ -1300,6 +1308,14 @@ impl App {
             .style(move |_| surface(colors.raised, colors.edge, 14.))
             .into()
     }
+    fn pin_label(&self, i: usize) -> &'static str {
+        if self.db.pinned(i) {
+            crate::tr!("Открепить", "Unpin")
+        } else {
+            crate::tr!("Закрепить вверху", "Pin to top")
+        }
+    }
+
     fn tile(&self, i: usize, w: f32, h: f32) -> El {
         let g = &self.db.games[i];
 
@@ -1347,11 +1363,20 @@ impl App {
         };
         let art = stack![art, corners(w, h, COVER_RADIUS, self.colors().library)];
         let size = if w < 145. { 12. } else { 13. };
-        let short = self.caption(&g.name, w, size);
+        let pinned = self.db.pinned(i);
+        let short = self.caption(&g.name, w - if pinned { 17. } else { 0. }, size);
         let truncated = short != g.name;
         let title = self
             .label(short, size, WHITE)
             .font(self.face(Weight::Semibold));
+        let title: El = if pinned {
+            row![icon("pin", 13., GRAY), title]
+                .spacing(4)
+                .align_y(Center)
+                .into()
+        } else {
+            title.into()
+        };
         let title = container(hit(title, Msg::Select(i)))
             .width(w)
             .height(17)
@@ -1527,6 +1552,13 @@ impl App {
             - if w >= 560. { 116. } else { 0. }
             - if w >= 625. { 105. } else { 0. }
             - if w >= 740. { 88. } else { 0. };
+        let mut name = row![].align_y(Center).spacing(5);
+        let mut room = title_width;
+        if self.db.pinned(i) {
+            name = name.push(icon("pin", 14., GRAY));
+            room -= 19.;
+        }
+        name = name.push(self.fitted_title(&g.name, room, if w < 690. { 12. } else { 13. }));
         let mut r = row![
             self.rounded_game(
                 g,
@@ -1540,9 +1572,7 @@ impl App {
                     self.colors().library
                 }
             ),
-            container(self.fitted_title(&g.name, title_width, if w < 690. { 12. } else { 13. }))
-                .width(Fill)
-                .clip(true)
+            container(name).width(Fill).clip(true)
         ]
         .spacing(10)
         .align_y(Center);
@@ -1620,6 +1650,10 @@ impl App {
             .into(),
         )
     }
+    pub(crate) fn can_zoom_covers(&self) -> bool {
+        !self.prefs.list && self.panel == Panel::Closed && self.menu.is_none()
+    }
+
     fn feed(&self) -> El {
         let ids = self.db.ids(&self.query);
         let selected = ids
@@ -1851,9 +1885,10 @@ impl App {
             }
             body = body.push(v((count - range.end) as f32 * step));
         }
-        let feed = self
-            .motion
-            .smooth(rail(body.push(v(24.))).id("games").width(Fill).height(Fill));
+        let feed = self.motion.smooth(
+            rail(body.push(v(24.))).id("games").width(Fill).height(Fill),
+            self.can_zoom_covers(),
+        );
         if self.prefs.list
             && let Some(i) = selected
         {
@@ -1940,6 +1975,25 @@ impl App {
         let meta = row![icon("clock", 14., GRAY), self.label(time, 13., GRAY)]
             .align_y(Center)
             .spacing(6);
+        let pin = self.hint(
+            self.btn(
+                container(icon(
+                    "pin",
+                    16.,
+                    if self.db.pinned(i) { WHITE } else { GRAY },
+                ))
+                .center(30),
+                Msg::Pin(i),
+                if self.db.pinned(i) {
+                    self.colors().selected
+                } else {
+                    0
+                },
+                0,
+            ),
+            self.pin_label(i),
+            widget::tooltip::Position::Bottom,
+        );
         let fav = self.btn(
             container(icon(
                 if self.db.starred(i) { "filled" } else { "star" },
@@ -2017,7 +2071,8 @@ impl App {
                     CONTROL_RADIUS,
                     background
                 ),
-                meta
+                meta,
+                pin
             ]
             .spacing(12)
             .align_y(Center);
@@ -2245,7 +2300,9 @@ impl App {
                 .width(Fill)
                 .into();
         }
-        let actions = row![self.play(i, Fill), fav].spacing(10);
+        let actions = row![self.play(i, Fill), fav, pin]
+            .spacing(10)
+            .align_y(Center);
         let col = column![
             size,
             title,
@@ -2304,6 +2361,16 @@ impl App {
                 width = 594.;
                 body = body.push(self.downloads_page());
                 crate::tr!("Загрузки", "Downloads")
+            }
+            Panel::LaunchHistory => {
+                width = 556.;
+                body = body.push(self.history_page());
+                crate::tr!("История запусков", "Launch history")
+            }
+            Panel::ClearHistory => {
+                width = 426.;
+                body = body.push(self.clear_history_page());
+                crate::tr!("Очистить историю?", "Clear launch history?")
             }
             Panel::Artwork(i) => {
                 use crate::decoration::Slot;
@@ -2401,6 +2468,7 @@ impl App {
             | Panel::SteamOptions
             | Panel::Library
             | Panel::About
+            | Panel::Diagnostics
             | Panel::Privacy
             | Panel::Erase(_)
             | Panel::Archive(..)
@@ -2955,8 +3023,8 @@ impl App {
                 .spacing(6)
                 .align_y(Center),
             &crate::tr_format!(
-                "Размер обложек · {}",
-                "Cover size · {}",
+                "Размер обложек · {} · Ctrl + колесо",
+                "Cover size · {} · Ctrl + wheel",
                 CoverSize::choices()[pos].0
             ),
             widget::tooltip::Position::Top,
@@ -3266,6 +3334,30 @@ mod tests {
     }
 
     #[test]
+    fn wheel_zoom_is_grid_only_bounded_and_independent_of_footer_visibility() {
+        let mut app = App::default();
+        let _ = app.update(Msg::ShowScale(false));
+        for _ in 0..5 {
+            let _ = app.update(Msg::ZoomCovers(true));
+        }
+        assert_eq!(app.prefs.cover_size, CoverSize::Huge);
+        let _ = app.update(Msg::Layout(true));
+        let _ = app.update(Msg::ZoomCovers(false));
+        assert!(app.prefs.list);
+        assert_eq!(app.prefs.cover_size, CoverSize::Huge);
+        let _ = app.update(Msg::Layout(false));
+        app.panel = Panel::LaunchHistory;
+        let _ = app.update(Msg::ZoomCovers(false));
+        assert_eq!(app.prefs.cover_size, CoverSize::Huge);
+        app.panel = Panel::Closed;
+        for _ in 0..5 {
+            let _ = app.update(Msg::ZoomCovers(false));
+        }
+        assert_eq!(app.prefs.cover_size, CoverSize::Tiny);
+        assert!(!app.prefs.show_scale);
+    }
+
+    #[test]
     fn slider_changes_density_without_switching_views_or_enabling_itself() {
         let mut app = App::default();
         for (i, (_, size)) in CoverSize::choices().into_iter().enumerate() {
@@ -3416,6 +3508,18 @@ mod context_tests {
                 .any(|(_, _, m)| matches!(m, Msg::Uninstall(_) | Msg::Play(..) | Msg::Install(..)))
         );
         let favorite = app.db.starred(1);
+        let pin = Msg::Pin(1).bind_revision(app.library_revision);
+        let _ = app.update(pin.clone());
+        assert_eq!(app.panel, Panel::Closed);
+        assert_eq!(app.db.ids("")[0], 1);
+        assert!(app.db.pinned(1));
+        assert_eq!(app.db.starred(1), favorite);
+        app.library_revision += 1;
+        let _ = app.update(pin);
+        assert!(app.db.pinned(1));
+        let _ = app.update(Msg::Pin(1));
+        assert!(!app.db.pinned(1));
+        let _ = app.update(open.clone());
         let _ = app.update(Msg::Star(app.db.games[1].id));
         assert_ne!(app.db.starred(1), favorite);
         assert_eq!(app.panel, Panel::Closed);

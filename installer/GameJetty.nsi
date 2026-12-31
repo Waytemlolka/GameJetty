@@ -11,6 +11,7 @@ SetOverwrite off
 !include "x64.nsh"
 !include "FileFunc.nsh"
 !include "WinVer.nsh"
+!include "WordFunc.nsh"
 
 !ifdef TESTID
     !ifndef TESTROOT
@@ -57,8 +58,10 @@ VIAddVersionKey /LANG=1049 "LegalCopyright" "Copyright (c) 2026 Waytemlolka"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchGameJetty
 !define MUI_FINISHPAGE_RUN_TEXT "$(LaunchText)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ReadyToInstall
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "$(UninstallText)"
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -141,12 +144,53 @@ Var Staged
 Var ReleaseVersion
 Var OldVersion
 Var LaunchHandle
+Var UpdateFrom
 
 !macro Fail message
     MessageBox MB_OK|MB_ICONSTOP "${message}" /SD IDOK
     SetErrorLevel 1
     Abort
 !macroend
+
+; A user-approved update skips the two wizard prompts, while leaving
+; Windows security prompts and setup errors visible. Never terminate the app.
+Function SkipOnUpdate
+    StrCmp $UpdateFrom "" +2
+        Abort
+FunctionEnd
+
+Function WaitForApp
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} "$0" "/GJUPDATE=" $UpdateFrom
+    ${If} ${Errors}
+        StrCpy $UpdateFrom ""
+        ClearErrors
+        Return
+    ${EndIf}
+    ${GetOptions} "$0" "/GJPID=" $2
+    IntOp $3 $2 + 0
+    ${If} $UpdateFrom == ""
+    ${OrIf} $3 <= 0
+    ${OrIf} $3 != $2
+        !insertmacro Fail "$(CloseTip)"
+    ${EndIf}
+    ; SYNCHRONIZE only. ERROR_INVALID_PARAMETER means the caller already exited.
+    System::Call 'kernel32::OpenProcess(i 0x100000,i 0,i r2) p.r1 ?e'
+    Pop $0
+    ${If} $1 = 0
+        ${If} $0 != 87
+            !insertmacro Fail "$(CloseTip)"
+        ${EndIf}
+    ${Else}
+        System::Call 'kernel32::WaitForSingleObject(p r1,i 30000) i.r0'
+        System::Call 'kernel32::CloseHandle(p r1)'
+        ${If} $0 != 0
+            !insertmacro Fail "$(CloseTip)"
+        ${EndIf}
+    ${EndIf}
+    SetAutoClose true
+FunctionEnd
 
 !macro Both Prefix
 Function ${Prefix}.onInit
@@ -178,6 +222,9 @@ Function ${Prefix}.onInit
         !insertmacro Fail "$(SetupBusy)"
     ${EndIf}
     StrCpy $INSTDIR "${ROOT}"
+    !if "${Prefix}" == ""
+        Call WaitForApp
+    !endif
 FunctionEnd
 
 ; Walk outward to the local volume before opening any descendant. Open each
@@ -293,7 +340,11 @@ done:
 FunctionEnd
 
 Function LaunchGameJetty
-    IfSilent done
+    !ifdef TESTID
+        ; Only the explicitly enabled fixture can start an isolated test copy.
+        IfFileExists "${TESTROOT}\qa.launch" +2
+            Return
+    !endif
     Call PinLaunch
     ${If} $LaunchHandle = -1
         MessageBox MB_OK|MB_ICONSTOP "$(ForeignFile)"
@@ -302,14 +353,17 @@ Function LaunchGameJetty
     ClearErrors
     SetOutPath "$INSTDIR"
     IfErrors failed
-    ExecShell open "$INSTDIR\GameJetty.exe" "" SW_SHOWNORMAL
+    !ifdef TESTID
+        Exec '"$INSTDIR\GameJetty.exe" --inspect-library'
+    !else
+        ExecShell open "$INSTDIR\GameJetty.exe" "" SW_SHOWNORMAL
+    !endif
     IfErrors failed
     Goto close
 failed:
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(LaunchFailed)"
 close:
     System::Call 'kernel32::CloseHandle(p $LaunchHandle)'
-done:
 FunctionEnd
 
 !macro Check i dir name
@@ -468,6 +522,17 @@ FunctionEnd
 
 Section "GameJetty"
     !insertmacro Preflight ""
+    ${If} $UpdateFrom != ""
+        ${VersionCompare} "${VERSION}" "$OldVersion" $0
+        ${If} $Upgrading != 1
+        ${OrIf} $OldVersion != $UpdateFrom
+        ${OrIf} $0 != 1
+        ${OrIf} $PreviousId1 == ""
+        ${OrIfNot} ${FileExists} "$INSTDIR\GameJetty.exe"
+            !insertmacro Fail "$(ForeignFile)"
+        ${EndIf}
+        ClearErrors
+    ${EndIf}
     StrCpy $Staged 0
     StrCpy $Completed 0
     StrCpy $Registering 0
@@ -511,6 +576,9 @@ rollback:
     ${EndIf}
     !insertmacro Fail "$(CloseTip)"
 success:
+    ${If} $UpdateFrom != ""
+        Call LaunchGameJetty
+    ${EndIf}
 SectionEnd
 
 Section "Uninstall"

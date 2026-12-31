@@ -163,6 +163,7 @@ impl Default for Library {
         let games = demo();
         let ids = |indices: &[usize]| indices.iter().map(|&i| games[i].id).collect();
         let org = Organization {
+            pinned: Default::default(),
             external: Default::default(),
             favorites: ids(&[0, 2, 3, 5, 8, 11]),
             collections: vec![
@@ -251,6 +252,9 @@ impl Library {
     }
     pub fn starred(&self, i: usize) -> bool {
         self.org.favorites.contains(&self.games[i].id)
+    }
+    pub fn pinned(&self, i: usize) -> bool {
+        self.org.pinned.contains(&self.games[i].id)
     }
     pub fn owner(&self, i: usize) -> Option<usize> {
         if !self.games[i].access.is_empty() {
@@ -439,12 +443,49 @@ impl Library {
                 ids.sort_by_key(|&i| (std::cmp::Reverse(self.games[i].hours), self.games[i].id))
             }
         }
+        // Stable partition of the current selection only. Search, visibility and
+        // the chosen order still apply inside both groups.
+        if !self.org.pinned.is_empty() {
+            ids.sort_by_key(|&i| !self.pinned(i));
+        }
         ids
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pins_order_visible_projection_without_duplicates_or_leaking_hidden_games() {
+        let mut db = Library::default();
+        let legacy = serde_json::to_string(&db.org).unwrap();
+        assert!(!legacy.contains("pinned"));
+        db.org = serde_json::from_str(&legacy).unwrap();
+        let pin = db.games[3].id;
+        db.org.pinned.insert(pin);
+        let saved = serde_json::to_string(&db.org).unwrap();
+        db.org = serde_json::from_str(&saved).unwrap();
+        assert!(db.org.pinned.contains(&pin));
+        assert!(db.org.portable().pinned.is_empty());
+        for sort in [Sort::Name, Sort::Recent, Sort::Hours] {
+            db.sort = sort;
+            let ids = db.ids("");
+            assert_eq!(ids[0], 3);
+            assert_eq!(ids.iter().filter(|&&i| i == 3).count(), 1);
+            assert_eq!(ids.len(), db.games.len());
+        }
+        db.games[3].access = vec![(
+            1,
+            crate::licenses::Access {
+                own: true,
+                ..Default::default()
+            },
+        )];
+        assert!(db.ids_for(Filter::Account(0), "").iter().all(|&i| i != 3));
+        db.hidden.insert(1);
+        assert!(!db.ids("").contains(&3));
+        assert!(db.ids(&pin.to_string()).is_empty());
+    }
+
     #[test]
     fn name_sort_is_stable_and_counts_match_combined_search() {
         let mut db = Library::default();

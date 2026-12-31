@@ -373,10 +373,13 @@ impl App {
         for profile in profiles {
             let id = profile.id;
             let label = self.user_label(id);
-            let name = self.caption(&label, 162., 14.);
+            let name = self.caption(&label, 153., 14.);
             let active = Some(id) == info.active;
             let imported = info.reports.contains_key(&id);
             let detail = match (active, imported) {
+                _ if info.reports.get(&id).is_some_and(|r| r.unresolved != 0) => {
+                    tr!("Неполный список", "Partial list")
+                }
                 (true, true) => tr!("Активен · Игры загружены", "Active · Imported"),
                 (true, false) => tr!("Сейчас в Steam", "Active in Steam"),
                 (false, true) => tr!("Игры загружены", "Imported"),
@@ -391,7 +394,7 @@ impl App {
                     widget::tooltip::Position::Top
                 ),
                 gap(),
-                self.label(detail, 12., 175)
+                self.label(detail, 12., 175).wrapping(text::Wrapping::Word)
             ]
             .align_y(Center)
             .spacing(8);

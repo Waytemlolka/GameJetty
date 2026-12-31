@@ -232,7 +232,7 @@ impl App {
         (self.panel == Panel::Downloads && self.window.is_some())
             || !self.downloads.waiting.is_empty()
             || !self.downloads.items.is_empty()
-            || self.downloads.refresh_due
+            || (self.downloads.refresh_due && self.can_refresh_downloads())
     }
 
     pub(crate) fn wake_downloads(&mut self) -> Task<Msg> {
@@ -402,7 +402,11 @@ impl App {
                 .map(|t| t.id)
                 .ne(monitor.items.iter().map(|t| t.id))
                 || !d.waiting.is_empty());
+        let had_error = d.error.is_some();
         let hide = d.reconcile(monitor, Instant::now());
+        if !had_error && d.error.is_some() {
+            self.diagnostics.add(crate::diagnostics::Issue::Transfer);
+        }
         if d.refresh_due
             && safe
             && self
@@ -504,6 +508,22 @@ mod tests {
         assert_eq!(app.panel, Panel::New(Some(0)));
         assert_eq!(app.draft, "Новая подборка");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_rescan_sleeps_during_a_dialog_and_wakes_on_return() {
+        let mut app = App {
+            panel: Panel::Diagnostics,
+            local: Some(crate::Local::default()),
+            ..App::default()
+        };
+        app.downloads.refresh_due = true;
+        assert!(!app.needs_download_watch());
+        let _ = app.update(Msg::Show(Panel::Closed));
+        assert!(app.needs_download_watch());
+        let _ = app.update_downloads(&Monitor::default(), None);
+        assert!(!app.downloads.refresh_due);
+        assert!(app.local.as_ref().unwrap().scanning);
     }
 
     #[test]

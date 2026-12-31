@@ -102,6 +102,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto_import: bool,
     pub last_update_check: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) history: Vec<crate::history::Launch>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pause_history: bool,
     pub appearance: Appearance,
     pub typeface: Typeface,
     pub density: Density,
@@ -146,6 +150,8 @@ impl Default for Settings {
             auto_updates: false,
             auto_import: false,
             last_update_check: 0,
+            history: vec![],
+            pause_history: false,
             appearance: Appearance::default(),
             animation: Animation::default(),
             typeface: Typeface::default(),
@@ -187,6 +193,7 @@ impl Settings {
             Ok(bytes) => {
                 let mut prefs: Self = serde_json::from_slice(&bytes)?;
                 prefs.keys.sanitize();
+                prefs.history.truncate(crate::history::LIMIT);
                 if prefs.resume > 2 {
                     prefs.resume = 1
                 }
@@ -228,7 +235,10 @@ impl Settings {
         let hidden = self.hidden.remove(&id);
         let before = self.preferred.len();
         self.preferred.retain(|_, user| *user != id);
-        let mut changed = hidden || aliased || before != self.preferred.len();
+        let launches = self.history.len();
+        self.history.retain(|entry| entry.user != Some(id));
+        let mut changed =
+            hidden || aliased || before != self.preferred.len() || launches != self.history.len();
         for page in [&mut self.home, &mut self.last_page] {
             if *page == Home::Account(id) {
                 *page = Home::All;

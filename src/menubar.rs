@@ -162,6 +162,11 @@ impl App {
                         "folder",
                         Msg::Show(Panel::New(None)),
                     ),
+                    C::new(
+                        crate::tr!("История запусков", "Launch history"),
+                        "clock",
+                        Msg::Show(Panel::LaunchHistory),
+                    ),
                 ];
                 if self.can_manage_external() {
                     entries.push(C::new(

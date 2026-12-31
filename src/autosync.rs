@@ -1,6 +1,6 @@
 use super::*;
 use crate::licenses::ImportError;
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
 type Import = std::result::Result<usize, ImportError>;
 trait Client {
@@ -14,18 +14,25 @@ trait Client {
 // trigger imports, even if the user signs in during a restart.
 fn collect(
     client: &impl Client,
-    ids: &[u64],
+    visible: &[u64],
+    targets: &[u64],
     stop: &AtomicBool,
     mut progress: impl FnMut(Event),
-) -> Result<()> {
+) -> Result<u64> {
+    // An empty roster is allowed only on first connection. A stale targeted
+    // action must not become consent to import whoever Steam signs in.
+    if visible.is_empty() != targets.is_empty() || targets.iter().any(|id| !visible.contains(id)) {
+        return Err(CHANGED);
+    }
     let original = client.connect(stop)?;
-    if !ids.contains(&original) && !ids.is_empty() {
+    if !visible.contains(&original) && !visible.is_empty() {
         return Err(CHANGED);
     }
     let mut active = original;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = Ok(());
-    for id in std::iter::once(original).chain(ids.iter().copied()) {
+    let mut seen = BTreeSet::new();
+    let mut result = Ok(original);
+    let first = (targets.is_empty() || targets.contains(&original)).then_some(original);
+    for id in first.into_iter().chain(targets.iter().copied()) {
         if !seen.insert(id) {
             continue;
         }
@@ -41,7 +48,15 @@ fn collect(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            client.change(active, id, Some(stop))?;
+            if let Err(reason) = client.change(active, id, Some(stop)) {
+                // A cancellation before shutdown may leave a previously
+                // verified target active. Reuse the guarded restore below.
+                if reason != CANCELLED {
+                    return Err(reason);
+                }
+                result = Err(reason);
+                break;
+            }
             active = id;
         }
         if stop.load(Ordering::Acquire) {
@@ -160,7 +175,9 @@ pub(crate) struct State {
     pub(crate) stage: Option<Event>,
     pub(crate) total: usize,
     pub(crate) results: std::collections::BTreeMap<u64, Event>,
-    pub(crate) checked: std::collections::BTreeSet<u64>,
+    pub(crate) checked: BTreeSet<u64>,
+    pub(crate) batch: BTreeSet<u64>,
+    pub(crate) verification: Option<(u32, u64)>,
     background: Option<(u64, Arc<AtomicBool>)>,
 }
 
@@ -189,8 +206,33 @@ impl State {
     pub(crate) fn forget(&mut self, id: u64) {
         self.results.remove(&id);
         self.checked.remove(&id);
+        self.batch.remove(&id);
+        self.verification = None;
         self.stage = None;
     }
+    fn retry_ids(&self, visible: &[u64], partial: impl Fn(u64) -> bool) -> Vec<u64> {
+        visible
+            .iter()
+            .copied()
+            .filter(|id| match self.results.get(id) {
+                Some(Event::Read(_, Ok(_))) => false,
+                Some(_) => true,
+                None => self.batch.contains(id) || partial(*id),
+            })
+            .collect()
+    }
+    pub(crate) fn record_import(&mut self, id: u64, result: Import) {
+        self.results.insert(id, Event::Read(id, result));
+        self.checked.insert(id);
+        self.verification = None;
+        self.stage = None;
+    }
+}
+
+pub(crate) enum Scope {
+    All,
+    Retry,
+    Family(usize, u64),
 }
 
 impl App {
@@ -218,21 +260,82 @@ impl App {
             && !transfers::active(&self.downloads.items)
     }
 
-    pub(crate) fn sync_all(&mut self) -> Task<Msg> {
-        if !self.can_sync_all()
-            || !matches!(
-                self.panel,
-                Panel::Steam | Panel::Welcome(crate::Step::Profiles | crate::Step::Welcome)
-            )
-        {
+    fn visible_profiles(&self) -> Vec<u64> {
+        self.local
+            .as_ref()
+            .map(|l| self.prefs.visible(&l.info.profiles).map(|p| p.id).collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn retry_profiles(&self) -> Vec<u64> {
+        self.sync.retry_ids(&self.visible_profiles(), |id| {
+            self.local
+                .as_ref()
+                .and_then(|l| l.info.reports.get(&id))
+                .is_some_and(|r| r.unresolved > 0)
+        })
+    }
+
+    fn open_card(&self, index: usize) -> bool {
+        if self.prefs.list && self.panel == Panel::Closed {
+            let ids = self.db.ids(&self.query);
+            return ids.iter().find(|&&i| i == self.selected).or(ids.first()) == Some(&index);
+        }
+        self.panel == Panel::Details(index)
+    }
+
+    pub(crate) fn sync_profiles(&mut self, scope: Scope) -> Task<Msg> {
+        if !self.can_sync_all() {
             return Task::none();
         }
+        let mut visible = self.visible_profiles();
+        let accounts = matches!(
+            self.panel,
+            Panel::Steam | Panel::Welcome(crate::Step::Profiles)
+        );
+        let (targets, verification) = match scope {
+            Scope::All if accounts || self.panel == Panel::Welcome(crate::Step::Welcome) => {
+                self.sync.results.clear();
+                (visible.clone(), None)
+            }
+            Scope::Retry if accounts => {
+                let retry = self.retry_profiles();
+                if retry.is_empty() {
+                    return Task::none();
+                }
+                let verify = self.sync.verification.filter(|(_, id)| retry.contains(id));
+                (retry, verify)
+            }
+            Scope::Family(index, id)
+                if self.open_card(index)
+                    && self.selected_user(index) == Some(id)
+                    && self
+                        .launch_users(index)
+                        .iter()
+                        .any(|(user, a)| *user == id && a.family > 0) =>
+            {
+                // In particular, a check of the signed-in profile must not
+                // unexpectedly restart a different session after a stale click.
+                if let Some(origin) = self.local.as_ref().and_then(|l| l.info.active) {
+                    visible.retain(|&candidate| candidate == origin || candidate == id);
+                }
+                self.panel = Panel::Steam;
+                (vec![id], Some((self.db.games[index].id, id)))
+            }
+            _ => return Task::none(),
+        };
         let local = self.local.as_mut().unwrap();
-        let ids: Vec<_> = self
-            .prefs
-            .visible(&local.info.profiles)
-            .map(|p| p.id)
-            .collect();
+        self.sync.verification = verification;
+        self.sync.batch = targets.iter().copied().collect();
+        self.sync.total = self.sync.batch.len().max(1);
+        for id in &targets {
+            self.sync.results.remove(id);
+        }
+        let guide = matches!(self.panel, Panel::Welcome(_));
+        if guide {
+            self.panel = Panel::Welcome(crate::Step::Profiles);
+        }
+        local.notice = None;
         let client = Steam {
             root: match client_root() {
                 Ok(root) => root,
@@ -245,12 +348,8 @@ impl App {
         };
         let hide = self.prefs.hides(HideSteam::Sync);
         local.importing = true;
-        local.notice = None;
-        self.sync.total = ids.len().max(1);
-        self.sync.results.clear();
         self.sync.stage = Some(Event::Connecting);
-        if matches!(self.panel, Panel::Welcome(_)) {
-            self.panel = Panel::Welcome(crate::Step::Profiles);
+        if guide && matches!(scope, Scope::All) {
             self.prefs.auto_import = true;
             self.save_preferences();
         }
@@ -260,20 +359,13 @@ impl App {
         let worker = thread::Builder::new()
             .name("steam-libraries".into())
             .spawn(move || {
-                let mut original = None;
-                let result = collect(&client, &ids, &stop, |event| {
-                    if let Event::Reading(id) = event {
-                        original.get_or_insert(id);
-                    }
+                let result = collect(&client, &visible, &targets, &stop, |event| {
                     let _ = send.unbounded_send(event);
                 });
-                if hide
-                    && result.is_ok()
-                    && let Some(id) = original
-                {
+                if hide && let Ok(id) = result {
                     tray::minimize(&client.root, id);
                 }
-                let _ = send.unbounded_send(Event::Done(result));
+                let _ = send.unbounded_send(Event::Done(result.map(|_| ())));
             });
         if worker.is_err() {
             return self.sync_event(Event::Done(Err(FAILED)));
@@ -281,7 +373,7 @@ impl App {
         Task::batch([
             Task::run(events, Msg::SyncEvent),
             iced::widget::operation::snap_to(
-                "welcome",
+                if guide { "welcome" } else { "settings" },
                 iced::widget::operation::RelativeOffset::START,
             ),
         ])
@@ -294,6 +386,7 @@ impl App {
         self.sync.stage = Some(event);
         match event {
             Event::Read(id, _) | Event::Manual(id) => {
+                self.sync.batch.insert(id);
                 self.sync.results.insert(id, event);
                 self.sync.checked.insert(id);
             }
@@ -368,6 +461,7 @@ impl App {
             && !self.prefs.hidden.contains(&id)
         {
             local.notice = result.err().map(Err);
+            self.sync.record_import(id, result);
         }
         if result.is_ok() || result == Err(ImportError::Incomplete) {
             self.downloads.refresh_due = true;
@@ -501,7 +595,7 @@ mod tests {
         }
     }
     fn run(c: &Fake, ids: &[u64]) -> Result<()> {
-        collect(c, ids, &AtomicBool::new(false), |_| {})
+        collect(c, ids, ids, &AtomicBool::new(false), |_| {}).map(|_| ())
     }
     #[test]
     fn first_run_starts_with_active_deduplicates_and_restores() {
@@ -509,6 +603,92 @@ mod tests {
         run(&c, &[1, 2, 1, 3]).unwrap();
         assert_eq!(*c.reads.borrow(), [2, 1, 3]);
         assert_eq!(*c.calls.borrow(), [1, 3, 2]);
+    }
+    #[test]
+    fn retry_reads_only_failed_visible_targets_and_restores_unread_origin() {
+        let c = Fake::default();
+        let mut state = State::default();
+        state.batch.extend([1, 2, 3, 4]);
+        state
+            .results
+            .insert(1, Event::Read(1, Err(ImportError::Incomplete)));
+        state.results.insert(2, Event::Read(2, Ok(9)));
+        state.results.insert(3, Event::Manual(3));
+        let visible = [1, 2, 4];
+        let targets = state.retry_ids(&visible, |_| false);
+        assert_eq!(targets, [1, 4]);
+        assert_eq!(
+            collect(&c, &visible, &targets, &AtomicBool::new(false), |_| {}),
+            Ok(2)
+        );
+        assert_eq!(*c.reads.borrow(), [1, 4]);
+        assert_eq!(*c.calls.borrow(), [1, 4, 2]);
+        assert_eq!(c.session.get(), 2);
+    }
+    #[test]
+    fn a_single_verification_cannot_authorize_hidden_or_new_profiles() {
+        let c = Fake::default();
+        for (visible, target) in [(&[1, 3][..], 1), (&[1, 2], 3), (&[][..], 3)] {
+            assert_eq!(
+                collect(&c, visible, &[target], &AtomicBool::new(false), |_| {}),
+                Err(CHANGED)
+            );
+        }
+        assert!(c.reads.borrow().is_empty() && c.calls.borrow().is_empty());
+        assert_eq!(
+            collect(&c, &[1, 2], &[2], &AtomicBool::new(false), |_| {}),
+            Ok(2)
+        );
+        assert_eq!(*c.reads.borrow(), [2]);
+        assert!(c.calls.borrow().is_empty());
+    }
+    #[test]
+    fn verification_follows_the_open_card_in_grid_and_filtered_list() {
+        let mut app = App {
+            panel: Panel::Details(0),
+            ..App::default()
+        };
+        assert!(app.open_card(0));
+        assert!(!app.open_card(1));
+        app.prefs.list = true;
+        app.panel = Panel::Closed;
+        app.selected = 0;
+        app.query = app.db.games[1].name.clone();
+        let first = app.db.ids(&app.query)[0];
+        assert!(app.open_card(first));
+        assert!(!app.open_card(0));
+        app.panel = Panel::Steam;
+        assert!(!app.open_card(first));
+    }
+    #[test]
+    fn retry_and_access_actions_ignore_stale_controls() {
+        let mut app = fixture();
+        app.panel = Panel::Steam;
+        let _ = app.update(Msg::SyncRetry);
+        let _ = app.update(Msg::VerifyAccess(0, 4));
+        assert!(!app.sync.active() && app.sync.stage.is_none());
+        app.sync.batch.insert(4);
+        app.prefs.hidden.insert(4);
+        let _ = app.update(Msg::SyncRetry);
+        assert!(!app.sync.active() && app.sync.stage.is_none());
+    }
+    #[test]
+    fn a_partial_snapshot_is_retryable_after_restart_without_touching_other_accounts() {
+        let mut app = fixture();
+        let local = app.local.as_mut().unwrap();
+        local.info.reports.get_mut(&4).unwrap().unresolved = 1;
+        local.info.profiles.push(steam::Profile {
+            id: 5,
+            name: "Other".into(),
+        });
+        assert_eq!(app.retry_profiles(), [4]);
+        app.sync.record_import(4, Err(ImportError::Incomplete));
+        assert_eq!(app.retry_profiles(), [4]);
+        app.sync.record_import(4, Ok(3));
+        assert!(app.retry_profiles().is_empty());
+        app.sync.record_import(4, Err(ImportError::AccountChanged));
+        app.prefs.hidden.insert(4);
+        assert!(app.retry_profiles().is_empty());
     }
     #[test]
     fn hidden_origin_does_not_authorize_any_restart() {
@@ -559,7 +739,10 @@ mod tests {
             ..Default::default()
         };
         let mut events = Vec::new();
-        collect(&c, &[1, 2, 3], &AtomicBool::new(false), |e| events.push(e)).unwrap();
+        collect(&c, &[1, 2, 3], &[1, 2, 3], &AtomicBool::new(false), |e| {
+            events.push(e)
+        })
+        .unwrap();
         assert!(events.contains(&Event::Read(1, Err(ImportError::Incomplete))));
         assert!(events.contains(&Event::Read(3, Ok(12))));
         assert_eq!(c.session.get(), 2);

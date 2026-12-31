@@ -786,6 +786,10 @@ impl App {
             let user = l.user;
             // A standalone switch already applied its one-shot tray preference in wait_for_session.
             let hide = l.action == Action::Play && self.prefs.hides(HideSteam::Launch);
+            if l.action == Action::Play {
+                let id = l.app;
+                self.remember_launch(id, Some(user));
+            }
             return Task::batch([
                 self.tray_after(hide.then_some(user)),
                 self.update(Msg::Recheck),
@@ -1015,6 +1019,28 @@ mod tests {
         app
     }
 
+    #[test]
+    fn launch_history_requires_confirmed_play_and_follows_profile_privacy() {
+        let mut app = fixture();
+        let id = app.db.games[0].id;
+        let _ = app.begin_play(id, 2);
+        let _ = app.next_phase(Phase::Sent);
+        assert!(app.prefs.history.is_empty());
+        let _ = app.next_phase(Phase::Failed(NO_ACCESS));
+        assert!(app.prefs.history.is_empty());
+        let mut app = fixture();
+        let _ = app.begin_play(id, 2);
+        let _ = app.next_phase(Phase::Started);
+        assert_eq!(app.prefs.history.len(), 1);
+        let entry = &app.prefs.history[0];
+        assert_eq!((entry.game, entry.user), (id, Some(2)));
+        assert!(entry.when > 0);
+        assert!(app.history_game(entry).is_some());
+        app.prefs.hidden.insert(2);
+        assert!(app.history_game(&app.prefs.history[0]).is_none());
+        assert!(app.prefs.forget(2));
+        assert!(app.prefs.history.is_empty());
+    }
     #[test]
     fn quit_waits_for_the_matching_switch_worker_and_cancels_the_game() {
         for exit in [

@@ -1,5 +1,9 @@
 # Security · Безопасность GameJetty
 
+Updates require a user action. The installed copy checks its own registration, an exact stable release tag, asset name, file size and GitHub's SHA-256 digest. The installer remains unsigned. These checks rely on the configured repository and GitHub account remaining trustworthy. They do not authenticate the publisher independently. Windows security prompts are preserved.
+
+Обновление начинается только по запросу. Установленная копия проверяет свою регистрацию, тег стабильной версии, имя, размер и SHA-256 файла по данным GitHub. Установщик без цифровой подписи. Проверка зависит от доверия к репозиторию и его владельцу. Предупреждения Windows сохраняются.
+
 If you find a security issue, keep real credentials, Steam data, local paths and dumps out of public issues. Use GitHub's private vulnerability reporting option if it is available. If there is no private channel, ask the maintainer to open one without describing the vulnerability publicly. Include an affected version and a minimal example with synthetic data.
 
 Если заметили проблему безопасности, используйте закрытое сообщение об уязвимости на GitHub, когда оно доступно. Если такого канала нет, попросите автора открыть его без публичного описания проблемы. Для воспроизведения укажите версию и пример с вымышленными данными.

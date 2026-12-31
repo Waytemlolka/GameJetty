@@ -56,6 +56,12 @@ impl App {
             .chain(self.prefs.aliases.keys())
             .chain(&self.prefs.hidden)
             .chain(self.prefs.preferred.values())
+            .chain(
+                self.prefs
+                    .history
+                    .iter()
+                    .filter_map(|entry| entry.user.as_ref()),
+            )
             .chain(pages)
             .copied()
             .filter(|&id| friend_code(id).is_some())

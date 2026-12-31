@@ -7,7 +7,7 @@ use crate::{
 };
 use iced::widget::column;
 
-fn sections() -> [(Panel, &'static str, &'static str); 8] {
+fn sections() -> [(Panel, &'static str, &'static str); 9] {
     [
         (Panel::Options, "settings", tr!("Основные", "General")),
         (
@@ -20,6 +20,11 @@ fn sections() -> [(Panel, &'static str, &'static str); 8] {
         (Panel::SteamOptions, "steam", "Steam"),
         (Panel::Keys, "keys", tr!("Горячие клавиши", "Shortcuts")),
         (Panel::Privacy, "drive", tr!("Данные", "Data")),
+        (
+            Panel::Diagnostics,
+            "issue",
+            tr!("Диагностика", "Diagnostics"),
+        ),
         (Panel::About, "info", tr!("О программе", "About")),
     ]
 }
@@ -140,6 +145,7 @@ impl App {
             Panel::Erase(which) => self.confirm_erase_page(which),
             Panel::Archive(id, page) => self.archive_page(id, page),
             Panel::About => self.about_page(),
+            Panel::Diagnostics => self.diagnostics_page(),
             _ => unreachable!(),
         };
         let margin = if wide { 28. } else { 20. };
@@ -610,6 +616,45 @@ impl App {
         }
         body.into()
     }
+    fn diagnostics_page(&self) -> El {
+        let colors = self.colors();
+        let mut rows = column![].spacing(8);
+        for (key, value) in self.diagnostic_rows() {
+            rows = rows.push(
+                row![self.label(key, 13., GRAY), gap(), self.bold(value, 13.)].align_y(Center),
+            );
+        }
+        let mut issues = column![].spacing(7);
+        let mut head = row![
+            self.section_label("clock", tr!("За этот сеанс", "This session")),
+            gap()
+        ]
+        .align_y(Center);
+        if self.diagnostics.recent.is_empty() {
+            issues =
+                issues.push(self.description(tr!("Нет записанных ошибок.", "No errors recorded.")));
+        } else {
+            head = head.push(self.data_action(tr!("Очистить", "Clear"), Msg::ClearDiagnostics));
+            for issue in self.diagnostics.recent.iter().rev() {
+                let (code, label) = issue.label();
+                issues = issues.push(
+                    row![
+                        self.label(label, 13., 211),
+                        gap(),
+                        self.label(code, 12., GRAY)
+                    ]
+                    .align_y(Center),
+                );
+            }
+        }
+        column![
+            container(rows).padding([13,15]).width(Fill).style(move |_|surface(colors.raised,colors.edge,PANEL_RADIUS)),
+            head,issues,line(colors.edge),
+            self.description(tr!("В отчёте только данные с этой страницы. Имена, пути и ID исключены. Ничего не отправляется.", "Only the details above are copied. Names, file paths and IDs are excluded. Nothing is sent.")),
+            self.data_action(if self.diagnostics.copied {tr!("Скопировано","Copied")} else {tr!("Скопировать отчёт","Copy report")}, Msg::CopyDiagnostics)
+        ].spacing(12).into()
+    }
+
     fn about_page(&self) -> El {
         let colors = self.colors();
         let badge = container(self.label(concat!("v", env!("CARGO_PKG_VERSION")), 13., 217))
@@ -675,7 +720,7 @@ impl App {
             )).into();
         }
         let status = &self.releases.status;
-        if *status != Status::Checking {
+        if *status != Status::Checking && !self.releases.downloading() {
             heading = heading.push(self.data_action(
                 tr!("Проверить обновления", "Check for updates"),
                 Msg::CheckUpdates,
@@ -710,24 +755,65 @@ impl App {
                 "Could not read the release version."
             ),
             Status::Available(version) => {
-                body = body.push(
-                    row![
-                        self.bold(
-                            tr_format!("Доступна v{version}", "Version {version} available"),
-                            14.
-                        ),
-                        gap(),
-                        self.data_action(
-                            tr!("Открыть на GitHub", "View on GitHub"),
-                            Msg::ReleasePage
-                        )
-                    ]
-                    .align_y(Center),
-                );
-                tr!(
-                    "Загрузите обновление со страницы релизов.",
-                    "Download the update from the releases page."
-                )
+                use crate::releases::Install;
+                let mut actions = row![
+                    self.bold(
+                        tr_format!("Доступна v{version}", "Version {version} available"),
+                        14.
+                    ),
+                    gap()
+                ]
+                .spacing(7)
+                .align_y(Center);
+                let installing = self.releases.downloading();
+                let ready = self.can_apply_update();
+                if installing {
+                    actions = actions
+                        .push(self.data_action(tr!("Отменить", "Cancel"), Msg::CancelUpdate));
+                } else {
+                    actions = actions.push(self.data_action(
+                        if self.releases.installed {
+                            tr!("Что нового", "What's new")
+                        } else {
+                            tr!("Открыть на GitHub", "View on GitHub")
+                        },
+                        Msg::ReleasePage,
+                    ));
+                    if ready {
+                        actions = actions
+                            .push(self.data_action(tr!("Обновить", "Update"), Msg::ApplyUpdate));
+                    }
+                }
+                body = body.push(actions);
+                if let Install::Failed(err) = self.releases.install {
+                    body=body.push(self.description(match err {
+                        Error::Invalid=>tr!("Не удалось подтвердить версию или целостность файла. Установка отменена.", "Could not verify the version or file integrity. Installation cancelled."),
+                        Error::NoRelease=>tr!("Установщик ещё не опубликован. Повторите проверку позже.", "The installer is not available yet. Check again later."),
+                        Error::Unconfigured=>tr!("Не удалось подтвердить установленную копию. Откройте релиз на GitHub.", "Could not verify this installation. Open the release on GitHub."),
+                        Error::Unavailable=>tr!("Не удалось скачать или запустить установщик. Проверьте подключение и повторите.", "Could not download or open the installer. Check your connection and retry.")
+                    }));
+                }
+                if installing {
+                    tr!(
+                        "Загружаем и проверяем файл. Закрытие этой страницы отменит установку.",
+                        "Downloading and verifying the file. Leaving this page cancels installation."
+                    )
+                } else if !self.releases.installed {
+                    tr!(
+                        "Для этой копии скачайте обновление с GitHub. Распакуйте Portable в новую папку.",
+                        "Use the GitHub release for this copy. Extract Portable into a new folder."
+                    )
+                } else if !ready {
+                    tr!(
+                        "Дождитесь завершения текущих действий и проверьте, что изменения сохранены.",
+                        "Wait for current operations to finish and check that changes were saved."
+                    )
+                } else {
+                    tr!(
+                        "По кнопке «Обновить» GameJetty скачает установщик, проверит SHA-256 и перезапустится. Настройки сохранятся.",
+                        "Update downloads the installer, verifies SHA-256 and restarts GameJetty. Your settings are kept."
+                    )
+                }
             }
         };
         let auto = self.prefs.auto_updates;
@@ -742,8 +828,8 @@ impl App {
         body.push(self.description(note))
             .push(row![self.label(tr!("Уведомлять при запуске", "Notify at startup"), 14., WHITE), gap(),toggle].align_y(Center))
             .push(self.description(tr!(
-                "Не чаще раза в сутки. GitHub видит ваш IP. Данные Steam не отправляются. Установка только вручную.",
-                "At most once a day. GitHub sees your IP address. No Steam data is sent. Installation is manual."
+                "Не чаще раза в сутки. GitHub видит ваш IP. Данные Steam не отправляются. Обновление запускаете вы.",
+                "At most once a day. GitHub sees your IP address. No Steam data is sent. You choose when to update."
             ))).into()
     }
     pub(super) fn friend_button(&self, id: u64) -> El {
@@ -1440,8 +1526,8 @@ impl App {
                     Setting::new(
                         tr!("Размер обложек", "Cover size"),
                         tr!(
-                            "Выбор размера включает сетку.",
-                            "Selecting a size switches to grid view."
+                            "Выбор размера включает сетку. В сетке можно использовать Ctrl + колесо.",
+                            "Selecting a size switches to grid view. In grid view use Ctrl + wheel."
                         ),
                         CoverSize::choices().map(|(s, v)| (s, Msg::CoverSize(v))),
                         p.cover_size.index(),

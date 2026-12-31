@@ -55,6 +55,7 @@ impl App {
         };
         rows.extend([
             ("star", favorite, Msg::Star(game.id)),
+            ("pin", self.pin_label(i), Msg::Pin(i)),
             (
                 "folder",
                 tr!("В коллекцию…", "Add to collection…"),

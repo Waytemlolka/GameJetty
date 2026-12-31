@@ -160,6 +160,7 @@ impl Organization {
     /// Export only named placeholders referenced by favorites or a collection.
     pub(crate) fn portable(&self) -> Self {
         let mut result = self.clone();
+        result.pinned.clear();
         let used = result.used_titles();
         result.external.retain(|id, game| {
             game.path = None;
@@ -169,9 +170,11 @@ impl Organization {
         result
     }
     pub(crate) fn portable_only(&self) -> bool {
-        self.external
-            .values()
-            .all(|g| g.path.is_none() && g.played == 0)
+        self.pinned.is_empty()
+            && self
+                .external
+                .values()
+                .all(|g| g.path.is_none() && g.played == 0)
             && self
                 .used_titles()
                 .eq(&self.external.keys().copied().collect())
@@ -451,11 +454,23 @@ impl App {
             Act::Remove(id) if self.panel == Panel::RemoveLocal(id) && self.visible_file(id) => {
                 let mut next = self.db.org.clone();
                 next.external.remove(&id);
+                next.pinned.remove(&id);
                 next.favorites.remove(&id);
                 for group in &mut next.collections {
                     group.games.remove(&id);
                 }
                 if self.save_external(next, None) {
+                    if self
+                        .prefs
+                        .history
+                        .iter()
+                        .any(|entry| entry.game == id && entry.user.is_none())
+                    {
+                        self.prefs
+                            .history
+                            .retain(|entry| entry.game != id || entry.user.is_some());
+                        self.save_preferences();
+                    }
                     if let Some(dir) = self.library_file.as_deref().and_then(Path::parent) {
                         use crate::decoration::Slot;
                         for slot in [Slot::Cover, Slot::Banner] {
@@ -493,6 +508,7 @@ impl App {
                 }
                 self.panel = Panel::Closed;
                 self.db.record_launch(id);
+                self.remember_launch(id, None);
                 if let Some(entry) = self.db.org.external.get_mut(&id)
                     && let Some(g) = self.db.games.iter().find(|g| g.id == id && g.external)
                 {

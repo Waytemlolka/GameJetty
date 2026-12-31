@@ -36,11 +36,12 @@ impl Feed {
         self.anchor = 0.;
         self.wheel.borrow_mut().steps.clear();
     }
-    pub fn smooth(&self, content: impl Into<El>) -> El {
+    pub fn smooth(&self, content: impl Into<El>, zoom: bool) -> El {
         Element::new(Smooth {
             content: content.into(),
             wheel: self.wheel.clone(),
             anchor: Some(self.anchor),
+            zoom,
         })
     }
 }
@@ -49,6 +50,7 @@ pub fn smooth(content: impl Into<El>) -> El {
         content: content.into(),
         wheel: Default::default(),
         anchor: None,
+        zoom: false,
     })
 }
 
@@ -56,6 +58,7 @@ struct Smooth {
     content: El,
     wheel: Rc<RefCell<Wheel>>,
     anchor: Option<f32>,
+    zoom: bool,
 }
 
 struct Offset(f32);
@@ -84,6 +87,8 @@ impl Operation for Offset {
 #[derive(Default)]
 struct Wheel {
     menu_origin: iced::Point,
+    ctrl: bool,
+    zoom_remainder: f32,
     // Each detent contributes exactly 60 logical pixels over a short interval.
     steps: Vec<Step>,
 }
@@ -169,6 +174,34 @@ impl Widget<Msg, Theme, Renderer> for Smooth {
             wheel.menu_origin = point;
         }
         match event {
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
+                wheel.ctrl = *modifiers == iced::keyboard::Modifiers::CTRL;
+                wheel.zoom_remainder = 0.;
+            }
+            Event::Window(window::Event::Unfocused) => {
+                wheel.ctrl = false;
+                wheel.zoom_remainder = 0.;
+                wheel.steps.clear();
+            }
+            // Only discrete Ctrl+wheel events over the grid adjust covers. Leave
+            // touchpad pixel input, nested panels and list scrolling unchanged.
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { y, .. },
+            }) if self.zoom
+                && wheel.ctrl
+                && *y != 0.
+                && cursor.is_over(layout.bounds())
+                && cursor.is_over(*viewport) =>
+            {
+                wheel.steps.clear();
+                wheel.zoom_remainder += *y;
+                if wheel.zoom_remainder.abs() >= 1. {
+                    shell.publish(Msg::ZoomCovers(wheel.zoom_remainder.is_sign_positive()));
+                    wheel.zoom_remainder = 0.;
+                }
+                shell.capture_event();
+                return;
+            }
             Event::Mouse(mouse::Event::WheelScrolled {
                 delta: mouse::ScrollDelta::Lines { y, .. },
             }) if *y != 0.
@@ -200,8 +233,7 @@ impl Widget<Msg, Theme, Renderer> for Smooth {
             }
             // Never add artificial inertia to high-resolution pixel input or thumb drags.
             Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
-            | Event::Touch(_)
-            | Event::Window(window::Event::Unfocused) => wheel.steps.clear(),
+            | Event::Touch(_) => wheel.steps.clear(),
             _ => (),
         }
         self.content.as_widget_mut().update(
@@ -273,6 +305,7 @@ impl Widget<Msg, Theme, Renderer> for Smooth {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        crate::diagnostics::renderer(renderer);
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport)

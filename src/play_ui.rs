@@ -255,6 +255,47 @@ impl App {
                 .width(Fill),
             );
         }
+        if (self.panel == Panel::Details(i) || self.prefs.list && self.panel == Panel::Closed)
+            && let Some(id) = selected
+            && let Some(report) = local.info.reports.get(&id)
+            && report
+                .games
+                .get(&self.db.games[i].id)
+                .is_some_and(|a| a.family > 0)
+        {
+            let current = local.info.active == Some(id);
+            let hint = if current {
+                crate::tr!(
+                    "Свободную копию Steam проверит при запуске.",
+                    "Steam checks for a free copy at launch."
+                )
+            } else {
+                crate::tr!(
+                    "Для проверки Steam временно сменит аккаунт. Занятость копии проверяется при запуске.",
+                    "Steam will switch accounts temporarily. Copy availability is checked at launch."
+                )
+            };
+            let time = self.sync_time(report);
+            let mut line = row![
+                self.label(format!("{time}\n{hint}"), 12., GRAY)
+                    .wrapping(text::Wrapping::Word)
+                    .width(Fill)
+            ]
+            .spacing(8)
+            .align_y(Center);
+            if self.can_sync_all() {
+                line = line.push(
+                    self.btn(
+                        self.label(crate::tr!("Проверить доступ", "Check access"), 13., WHITE),
+                        Msg::VerifyAccess(i, id),
+                        self.colors().raised,
+                        self.colors().edge,
+                    )
+                    .padding([7, 9]),
+                );
+            }
+            content = content.push(container(line).padding([4, 0]));
+        }
         if self.save_error {
             content = content.push(
                 self.label(
